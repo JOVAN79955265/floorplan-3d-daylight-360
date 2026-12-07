@@ -86,6 +86,83 @@
   }
   .bar-wrap { width: 240px; height: 6px; background: rgba(255,255,255,0.18); border-radius: 99px; margin-top: 8px; overflow: hidden; }
   .bar-fill { width: 0%; height: 100%; background: #E86A58; transition: width 0.1s linear; }
+
+  /* 2D Wall Calibration & Vector Editor Modal */
+  #planEditorModal {
+    position: fixed; inset: 0; z-index: 60; display: none;
+    background: rgba(20, 21, 24, 0.86); backdrop-filter: blur(10px);
+    padding: 16px; align-items: center; justify-content: center;
+  }
+  #planEditorModal.open { display: flex; }
+  .ed-shell {
+    width: min(1240px, 98vw); height: min(860px, 94vh);
+    background: #F6F3EE; border-radius: 18px; overflow: hidden;
+    display: flex; flex-direction: column;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.45);
+    border: 1px solid rgba(255,255,255,0.18);
+  }
+  .ed-header {
+    padding: 12px 18px; background: #262320; color: #F5F2EC;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .ed-header h2 { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .ed-hint { font-size: 11.5px; color: #CFC7BC; font-weight: 500; }
+  .ed-body { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+  .ed-canvas-wrap {
+    flex: 1; background: #1D1C1A; position: relative; overflow: hidden;
+    display: flex; align-items: center; justify-content: center; padding: 14px;
+    user-select: none; touch-action: none;
+  }
+  #editorCanvas {
+    max-width: 100%; max-height: 100%; background: #fff;
+    border-radius: 8px; box-shadow: 0 10px 34px rgba(0,0,0,0.45);
+    cursor: crosshair; display: block;
+  }
+  .ed-sidebar {
+    width: 296px; flex-shrink: 0; background: #FAF8F5;
+    border-left: 1px solid rgba(43,38,33,0.1);
+    padding: 14px; display: flex; flex-direction: column; gap: 12px;
+    overflow-y: auto; font-size: 12px; color: #2B2621;
+  }
+  .ed-section {
+    background: #fff; border: 1px solid rgba(43,38,33,0.09);
+    border-radius: 12px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .ed-sec-title { font-size: 11.5px; font-weight: 800; color: #5D5348; letter-spacing: 0.02em; }
+  .ed-tool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .ed-tool-btn {
+    border: 1px solid rgba(43,38,33,0.14); background: #F7F4EF; color: #2B2621;
+    border-radius: 9px; padding: 8px 6px; font-size: 12px; font-weight: 700;
+    cursor: pointer; transition: 0.14s; text-align: center;
+  }
+  .ed-tool-btn:hover { background: #EDE7DD; }
+  .ed-tool-btn.active { background: #2F6E57; color: #fff; border-color: #2F6E57; box-shadow: 0 4px 12px rgba(47,110,87,0.28); }
+  .ed-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .ed-row input[type="range"] { flex: 1; accent-color: #2F6E57; cursor: pointer; }
+  .ed-val { min-width: 30px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; color: #2F6E57; }
+  .ed-btn-row { display: flex; gap: 6px; }
+  .ed-sub-btn {
+    flex: 1; border: 1px solid rgba(43,38,33,0.16); background: #fff; color: #3D362E;
+    border-radius: 8px; padding: 7px 8px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+  }
+  .ed-sub-btn:hover { background: #F0ECE5; }
+  .ed-sub-btn.danger { color: #B6382C; border-color: rgba(182,56,44,0.28); }
+  .ed-sub-btn.danger:hover { background: #FDECEC; }
+  .ed-footer {
+    margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 4px;
+  }
+  .ed-apply-btn {
+    width: 100%; border: none; border-radius: 11px; padding: 11px;
+    background: #2F6E57; color: #fff; font-size: 13.5px; font-weight: 800;
+    cursor: pointer; box-shadow: 0 8px 20px rgba(47,110,87,0.32); transition: 0.16s;
+  }
+  .ed-apply-btn:hover { background: #245744; transform: translateY(-1px); }
+  .ed-legend { display: flex; gap: 10px; font-size: 11px; color: #6E655A; align-items: center; }
+  .ed-swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 4px; }
+  @media (max-width: 780px) {
+    .ed-body { flex-direction: column; }
+    .ed-sidebar { width: 100%; max-height: 44%; border-left: none; border-top: 1px solid rgba(43,38,33,0.1); }
+  }
 </style>
 </head>
 <body>
@@ -126,10 +203,86 @@
 </div>
 
 <div id="customBar">
-  <span>✨ 已載入自訂平面圖</span>
-  <label style="display:flex;align-items:center;gap:5px;">牆壁靈敏度 <input id="threshSlider" type="range" min="35" max="175" value="95"></label>
-  <label style="display:flex;align-items:center;gap:5px;">牆高 <input id="wallHSlider" type="range" min="1.0" max="3.0" step="0.1" value="2.0"></label>
-  <button class="mini-btn" id="btnResetDemo">🏠 回到 CG 精細範例</button>
+  <span>✨ 自訂平面圖</span>
+  <button class="mini-btn" id="btnOpenEditor" style="background:#2F6E57;">✏️ 精修牆面 / 手繪校正</button>
+  <label style="display:flex;align-items:center;gap:5px;">牆高 <input id="wallHSlider" type="range" min="1.0" max="3.2" step="0.1" value="2.2"></label>
+  <button class="mini-btn" id="btnToggleFloorTex" style="background:#6E655A;">🗺️ 底圖：原圖</button>
+  <button class="mini-btn" id="btnResetDemo">🏠 回到 CG 範例</button>
+</div>
+
+<div id="planEditorModal">
+  <div class="ed-shell">
+    <div class="ed-header">
+      <h2>📐 2D 牆面精修與向量校正</h2>
+      <span class="ed-hint">拖曳「框選清除」快速抹掉文字/家具，或用「畫直線牆」精準拉出筆直牆體（自動鎖定 90°，按住 Shift 可斜畫）</span>
+    </div>
+    <div class="ed-body">
+      <div class="ed-canvas-wrap">
+        <canvas id="editorCanvas"></canvas>
+      </div>
+      <div class="ed-sidebar">
+        <div class="ed-section">
+          <div class="ed-sec-title">1. 編輯工具</div>
+          <div class="ed-tool-grid">
+            <button class="ed-tool-btn active" data-tool="line">📏 畫直線牆</button>
+            <button class="ed-tool-btn" data-tool="boxErase">🧹 框選清除</button>
+            <button class="ed-tool-btn" data-tool="erase">🧽 橡皮擦</button>
+            <button class="ed-tool-btn" data-tool="brush">🖌️ 筆刷補牆</button>
+          </div>
+          <div class="ed-row">
+            <span>牆厚 / 筆刷</span>
+            <input id="edSize" type="range" min="2" max="24" value="8">
+            <span class="ed-val" id="edSizeVal">8</span>
+          </div>
+          <div class="ed-legend">
+            <span><i class="ed-swatch" style="background:rgba(232,106,56,0.75);"></i>自動偵測牆</span>
+            <span><i class="ed-swatch" style="background:rgba(36,160,115,0.85);"></i>手繪筆直牆</span>
+          </div>
+        </div>
+
+        <div class="ed-section">
+          <div class="ed-sec-title">2. 自動偵測參數（可濾除文字與家具）</div>
+          <div class="ed-row">
+            <span>暗度門檻</span>
+            <input id="edThresh" type="range" min="30" max="200" value="95">
+            <span class="ed-val" id="edThreshVal">95</span>
+          </div>
+          <div class="ed-row">
+            <span>濾除細線</span>
+            <input id="edErode" type="range" min="0" max="3" step="1" value="1">
+            <span class="ed-val" id="edErodeVal">1</span>
+          </div>
+          <div class="ed-row">
+            <span>濾除雜點</span>
+            <input id="edMinArea" type="range" min="0" max="80" step="2" value="18">
+            <span class="ed-val" id="edMinAreaVal">18</span>
+          </div>
+          <div class="ed-row">
+            <span>色度容忍</span>
+            <input id="edSat" type="range" min="20" max="160" step="5" value="65">
+            <span class="ed-val" id="edSatVal">65</span>
+          </div>
+          <div class="ed-btn-row">
+            <button class="ed-sub-btn" id="edRedetect">🔄 重新偵測</button>
+            <button class="ed-sub-btn danger" id="edClearAuto">🗑️ 純手繪模式</button>
+          </div>
+        </div>
+
+        <div class="ed-section">
+          <div class="ed-sec-title">3. 復原與清理</div>
+          <div class="ed-btn-row">
+            <button class="ed-sub-btn" id="edUndo">↩ 復原 (Ctrl+Z)</button>
+            <button class="ed-sub-btn danger" id="edClearVec">清除手繪牆</button>
+          </div>
+        </div>
+
+        <div class="ed-footer">
+          <button class="ed-apply-btn" id="edApply">✅ 套用並生成精準 3D</button>
+          <button class="ed-sub-btn" id="edCancel">關閉視窗</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div id="recToast">
@@ -1241,134 +1394,579 @@ function animate(now) {
 requestAnimationFrame(animate);
 
 // =====================================================================
-// AUTOMATIC 2D FLOOR PLAN IMAGE -> 3D WALL EXTRUSION ENGINE (CLIENT-SIDE!)
+// UPGRADED 2D FLOOR PLAN -> 3D WALL ENGINE + INTERACTIVE 2D CALIBRATION
 // =====================================================================
 const customGroup = new THREE.Group();
 customGroup.visible = false;
 scene.add(customGroup);
 
 let uploadedImg = null;
+let customGW = 280;
+let customGH = 200;
+let wallMask = null;          // Uint8Array(customGW * customGH)
+let vectorWalls = [];         // [{ x1, y1, x2, y2, thickPx }] in normalized [0..1]
+let showFloorTex = true;
+let editorTool = 'line';      // 'line' | 'boxErase' | 'erase' | 'brush'
+let undoStack = [];           // snapshots of { mask, vectorWalls }
+const MAX_UNDO = 25;
+
 const btnUpload = document.getElementById('btnUpload');
 const planFileInput = document.getElementById('planFileInput');
 const customBar = document.getElementById('customBar');
-const threshSlider = document.getElementById('threshSlider');
 const wallHSlider = document.getElementById('wallHSlider');
+const btnOpenEditor = document.getElementById('btnOpenEditor');
+const btnToggleFloorTex = document.getElementById('btnToggleFloorTex');
 const btnResetDemo = document.getElementById('btnResetDemo');
+
+// Modal elements
+const planEditorModal = document.getElementById('planEditorModal');
+const editorCanvas = document.getElementById('editorCanvas');
+const edCtx = editorCanvas.getContext('2d');
+const edToolBtns = document.querySelectorAll('.ed-tool-btn');
+const edSize = document.getElementById('edSize');
+const edSizeVal = document.getElementById('edSizeVal');
+const edThresh = document.getElementById('edThresh');
+const edThreshVal = document.getElementById('edThreshVal');
+const edErode = document.getElementById('edErode');
+const edErodeVal = document.getElementById('edErodeVal');
+const edMinArea = document.getElementById('edMinArea');
+const edMinAreaVal = document.getElementById('edMinAreaVal');
+const edSat = document.getElementById('edSat');
+const edSatVal = document.getElementById('edSatVal');
+const edRedetect = document.getElementById('edRedetect');
+const edClearAuto = document.getElementById('edClearAuto');
+const edUndo = document.getElementById('edUndo');
+const edClearVec = document.getElementById('edClearVec');
+const edApply = document.getElementById('edApply');
+const edCancel = document.getElementById('edCancel');
 
 function clearCustomGroup() {
   while (customGroup.children.length > 0) {
     const child = customGroup.children[0];
     if (child.geometry) child.geometry.dispose();
-    if (child.material && child.material._isCustomPlan) {
-      if (child.material.map) child.material.map.dispose();
-      child.material.dispose();
+    if (child.material) {
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      mats.forEach(m => {
+        if (m && m._isCustomPlan) {
+          if (m.map) m.map.dispose();
+          m.dispose();
+        }
+      });
     }
     customGroup.remove(child);
   }
 }
 
-function build3DFromUploadedPlan(img, threshold, wallH) {
-  clearCustomGroup();
-  const aspect = img.width / img.height;
-  const worldW = 13.4;
-  const worldD = worldW / aspect;
-
-  // 1. Crisp 2D plan textured floor slab + clean white underside base
-  const planTex = new THREE.Texture(img);
-  planTex.colorSpace = THREE.SRGBColorSpace;
-  planTex.anisotropy = 8;
-  planTex.needsUpdate = true;
-
-  const floorMat = new THREE.MeshPhysicalMaterial({
-    map: planTex, roughness: 0.45, metalness: 0.02, clearcoat: 0.14, clearcoatRoughness: 0.35
+function pushUndoSnapshot() {
+  if (!wallMask) return;
+  undoStack.push({
+    mask: new Uint8Array(wallMask),
+    vectorWalls: vectorWalls.map(w => ({ ...w }))
   });
-  floorMat._isCustomPlan = true;
+  if (undoStack.length > MAX_UNDO) undoStack.shift();
+}
 
-  const baseSlab = new THREE.Mesh(new THREE.BoxGeometry(worldW + 0.12, 0.20, worldD + 0.12), matWallWhite);
-  baseSlab.position.set(0, -0.125, 0);
-  baseSlab.castShadow = true; baseSlab.receiveShadow = true;
-  customGroup.add(baseSlab);
+function performUndo() {
+  if (undoStack.length === 0) return;
+  const snap = undoStack.pop();
+  wallMask = snap.mask;
+  vectorWalls = snap.vectorWalls;
+  renderEditorCanvas();
+}
 
-  const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(worldW, 0.02, worldD), floorMat);
-  floorMesh.position.set(0, -0.01, 0);
-  floorMesh.receiveShadow = true;
-  customGroup.add(floorMesh);
+// Upgraded morphological + connected-component auto wall detector
+function detectWallMask(img, thresh, erodePasses, minArea, satLimit) {
+  const aspect = img.width / img.height;
+  const GW = 280;
+  const GH = Math.max(60, Math.round(GW / aspect));
+  customGW = GW;
+  customGH = GH;
 
-  // 2. Scan image on 160-col grid to detect dark architectural walls & columns
-  const GW = 160;
-  const GH = Math.max(40, Math.round(GW / aspect));
   const off = document.createElement('canvas');
-  off.width = GW; off.height = GH;
+  off.width = GW;
+  off.height = GH;
   const octx = off.getContext('2d', { willReadFrequently: true });
   octx.fillStyle = '#ffffff';
   octx.fillRect(0, 0, GW, GH);
   octx.drawImage(img, 0, 0, GW, GH);
   const data = octx.getImageData(0, 0, GW, GH).data;
 
-  const isWall = new Uint8Array(GW * GH);
+  let cur = new Uint8Array(GW * GH);
   for (let y = 0; y < GH; y++) {
     for (let x = 0; x < GW; x++) {
       const idx = (y * GW + x) * 4;
-      const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-      const sat = Math.max(data[idx], data[idx + 1], data[idx + 2]) - Math.min(data[idx], data[idx + 1], data[idx + 2]);
-      // Dark low-saturation pixels = CAD walls & structural columns!
-      if (lum < threshold && sat < 45) isWall[y * GW + x] = 1;
+      const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+      if (a < 128) continue;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      if (lum < thresh && sat < satLimit) cur[y * GW + x] = 1;
     }
   }
 
-  // Light noise filter: require at least 2 wall neighbors so thin text/door-arcs don't extrude
-  const clean = new Uint8Array(GW * GH);
-  for (let y = 1; y < GH - 1; y++) {
-    for (let x = 1; x < GW - 1; x++) {
-      const i = y * GW + x;
-      if (!isWall[i]) continue;
-      const n = isWall[i - 1] + isWall[i + 1] + isWall[i - GW] + isWall[i + GW];
-      if (n >= 2) clean[i] = 1;
+  // Morphological Opening (Erode -> Dilate): strips thin text, dimension lines, furniture & door arcs
+  for (let p = 0; p < erodePasses; p++) {
+    const next = new Uint8Array(GW * GH);
+    for (let y = 1; y < GH - 1; y++) {
+      const row = y * GW;
+      for (let x = 1; x < GW - 1; x++) {
+        const i = row + x;
+        if (cur[i] && cur[i - 1] && cur[i + 1] && cur[i - GW] && cur[i + GW]) {
+          next[i] = 1;
+        }
+      }
     }
+    cur = next;
+  }
+  for (let p = 0; p < erodePasses; p++) {
+    const next = new Uint8Array(GW * GH);
+    for (let y = 1; y < GH - 1; y++) {
+      const row = y * GW;
+      for (let x = 1; x < GW - 1; x++) {
+        const i = row + x;
+        if (cur[i] || cur[i - 1] || cur[i + 1] || cur[i - GW] || cur[i + GW]) {
+          next[i] = 1;
+        }
+      }
+    }
+    cur = next;
   }
 
-  // Greedy horizontal run-length merge into clean 3D wall boxes (super fast 60FPS!)
-  const cellW = worldW / GW;
-  const cellD = worldD / GH;
-  const runs = [];
-  for (let y = 0; y < GH; y++) {
-    let x = 0;
-    while (x < GW) {
-      if (clean[y * GW + x]) {
-        const start = x;
-        while (x < GW && clean[y * GW + x]) x++;
-        const len = x - start;
-        runs.push({ x1: start, x2: x, y });
-      } else {
-        x++;
+  // Connected-component area filter: drops small isolated text blobs, numbers & noise dots
+  if (minArea > 0) {
+    const visited = new Uint8Array(GW * GH);
+    const queue = new Int32Array(GW * GH);
+    const comp = [];
+    for (let i = 0; i < GW * GH; i++) {
+      if (!cur[i] || visited[i]) continue;
+      let head = 0, tail = 0;
+      queue[tail++] = i;
+      visited[i] = 1;
+      comp.length = 0;
+      while (head < tail) {
+        const u = queue[head++];
+        comp.push(u);
+        const ux = u % GW;
+        const uy = (u - ux) / GW;
+        if (ux > 0 && cur[u - 1] && !visited[u - 1]) { visited[u - 1] = 1; queue[tail++] = u - 1; }
+        if (ux < GW - 1 && cur[u + 1] && !visited[u + 1]) { visited[u + 1] = 1; queue[tail++] = u + 1; }
+        if (uy > 0 && cur[u - GW] && !visited[u - GW]) { visited[u - GW] = 1; queue[tail++] = u - GW; }
+        if (uy < GH - 1 && cur[u + GW] && !visited[u + GW]) { visited[u + GW] = 1; queue[tail++] = u + GW; }
+      }
+      if (comp.length < minArea) {
+        for (let k = 0; k < comp.length; k++) cur[comp[k]] = 0;
       }
     }
   }
 
-  // Render all extruded wall segments using fast merged boxes
-  const wallGeo = new THREE.BoxGeometry(1, 1, 1);
-  const inst = new THREE.InstancedMesh(wallGeo, matWallMats, runs.length);
-  inst.castShadow = true;
-  inst.receiveShadow = true;
-  const dObj = new THREE.Object3D();
-  runs.forEach((r, i) => {
-    const rw = (r.x2 - r.x1) * cellW;
-    const cx = -worldW / 2 + ((r.x1 + r.x2) / 2) * cellW;
-    const cz = -worldD / 2 + (r.y + 0.5) * cellD;
-    dObj.position.set(cx, wallH / 2, cz);
-    dObj.scale.set(rw, wallH, cellD * 1.02);
-    dObj.updateMatrix();
-    inst.setMatrixAt(i, dObj.matrix);
+  return cur;
+}
+
+// Merge 2D binary mask into vertical+horizontal merged rectangles (eliminates seam lines)
+function mergeMaskToRects(mask, GW, GH) {
+  const rects = [];
+  let active = new Map(); // key "x1:x2" -> rect object
+
+  for (let y = 0; y < GH; y++) {
+    const nextActive = new Map();
+    let x = 0;
+    while (x < GW) {
+      if (mask[y * GW + x]) {
+        const x1 = x;
+        while (x < GW && mask[y * GW + x]) x++;
+        const x2 = x;
+        const key = x1 + ':' + x2;
+        if (active.has(key)) {
+          const r = active.get(key);
+          r.y2 = y + 1;
+          nextActive.set(key, r);
+        } else {
+          const r = { x1, x2, y1: y, y2: y + 1 };
+          rects.push(r);
+          nextActive.set(key, r);
+        }
+      } else {
+        x++;
+      }
+    }
+    active = nextActive;
+  }
+  return rects;
+}
+
+function build3DFromCustomState() {
+  if (!uploadedImg) return;
+  clearCustomGroup();
+  const wallH = Number(wallHSlider.value);
+  const aspect = uploadedImg.width / uploadedImg.height;
+  const worldW = 13.4;
+  const worldD = worldW / aspect;
+
+  // 1. Base architectural plinth + floor surface
+  const baseSlab = new THREE.Mesh(new THREE.BoxGeometry(worldW + 0.16, 0.22, worldD + 0.16), matWallWhite);
+  baseSlab.position.set(0, -0.135, 0);
+  baseSlab.castShadow = true;
+  baseSlab.receiveShadow = true;
+  customGroup.add(baseSlab);
+
+  let floorMat;
+  if (showFloorTex) {
+    const planTex = new THREE.Texture(uploadedImg);
+    planTex.colorSpace = THREE.SRGBColorSpace;
+    planTex.anisotropy = 8;
+    planTex.needsUpdate = true;
+    floorMat = new THREE.MeshPhysicalMaterial({
+      map: planTex, roughness: 0.48, metalness: 0.02, clearcoat: 0.10, clearcoatRoughness: 0.38
+    });
+  } else {
+    floorMat = new THREE.MeshStandardMaterial({
+      color: 0xF3EFE9, roughness: 0.82, metalness: 0.02
+    });
+  }
+  floorMat._isCustomPlan = true;
+
+  const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(worldW, 0.02, worldD), floorMat);
+  floorMesh.position.set(0, -0.01, 0);
+  floorMesh.receiveShadow = true;
+  customGroup.add(floorMesh);
+
+  // 2. Extrude 2D-merged auto/refined mask walls
+  let maskRectCount = 0;
+  if (wallMask) {
+    const rects = mergeMaskToRects(wallMask, customGW, customGH);
+    maskRectCount = rects.length;
+    if (rects.length > 0) {
+      const cellW = worldW / customGW;
+      const cellD = worldD / customGH;
+      const wallGeo = new THREE.BoxGeometry(1, 1, 1);
+      const inst = new THREE.InstancedMesh(wallGeo, matWallMats, rects.length);
+      inst.castShadow = true;
+      inst.receiveShadow = true;
+      const dObj = new THREE.Object3D();
+      rects.forEach((r, i) => {
+        const rw = (r.x2 - r.x1) * cellW;
+        const rd = (r.y2 - r.y1) * cellD;
+        const cx = -worldW / 2 + ((r.x1 + r.x2) / 2) * cellW;
+        const cz = -worldD / 2 + ((r.y1 + r.y2) / 2) * cellD;
+        dObj.position.set(cx, wallH / 2, cz);
+        dObj.scale.set(rw + 0.002, wallH, rd + 0.002);
+        dObj.updateMatrix();
+        inst.setMatrixAt(i, dObj.matrix);
+      });
+      inst.instanceMatrix.needsUpdate = true;
+      customGroup.add(inst);
+    }
+  }
+
+  // 3. Extrude razor-sharp hand-drawn vector straight walls
+  vectorWalls.forEach(w => {
+    const wx1 = -worldW / 2 + w.x1 * worldW;
+    const wz1 = -worldD / 2 + w.y1 * worldD;
+    const wx2 = -worldW / 2 + w.x2 * worldW;
+    const wz2 = -worldD / 2 + w.y2 * worldD;
+    const dx = wx2 - wx1;
+    const dz = wz2 - wz1;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.03) return;
+    const thickW = Math.max(0.06, (w.thickPx / 420) * worldW);
+    const geo = new THREE.BoxGeometry(len + thickW * 0.55, wallH, thickW);
+    const mesh = new THREE.Mesh(geo, matWallMats);
+    mesh.position.set((wx1 + wx2) / 2, wallH / 2, (wz1 + wz2) / 2);
+    mesh.rotation.y = -Math.atan2(dz, dx);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    customGroup.add(mesh);
   });
-  inst.instanceMatrix.needsUpdate = true;
-  customGroup.add(inst);
 
   model.visible = false;
   customGroup.visible = true;
   customBar.style.display = 'flex';
-  statusText.textContent = `自訂平面圖 3D 化完成（自動偵測 ${runs.length} 段立體牆體）`;
+  statusText.textContent = `自訂平面圖 3D（自動牆 ${maskRectCount} 塊＋精準手繪牆 ${vectorWalls.length} 段）`;
   renderer.shadowMap.needsUpdate = true;
 }
+
+// =====================================================================
+// INTERACTIVE 2D WALL CALIBRATION EDITOR CANVAS
+// =====================================================================
+let edDragState = null; // { startX, startY, curX, curY, shiftKey }
+
+function setupEditorCanvasSize() {
+  if (!uploadedImg) return;
+  const maxW = 920, maxH = 720;
+  const scale = Math.min(maxW / uploadedImg.width, maxH / uploadedImg.height, 1.5);
+  editorCanvas.width = Math.max(320, Math.round(uploadedImg.width * scale));
+  editorCanvas.height = Math.max(240, Math.round(uploadedImg.height * scale));
+}
+
+function getSnapEnd(x1, y1, x2, y2, freeAngle) {
+  if (freeAngle) return { x: x2, y: y2 };
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const ang = Math.atan2(Math.abs(dy), Math.abs(dx)) * 180 / Math.PI;
+  if (ang < 14) return { x: x2, y: y1 };      // snap horizontal
+  if (ang > 76) return { x: x1, y: y2 };      // snap vertical
+  return { x: x2, y: y2 };
+}
+
+function renderEditorCanvas() {
+  if (!uploadedImg) return;
+  const W = editorCanvas.width;
+  const H = editorCanvas.height;
+  edCtx.clearRect(0, 0, W, H);
+  edCtx.drawImage(uploadedImg, 0, 0, W, H);
+
+  // Subtle white wash so overlays pop clearly
+  edCtx.fillStyle = 'rgba(255,255,255,0.12)';
+  edCtx.fillRect(0, 0, W, H);
+
+  // Draw auto-detected wall mask in semi-transparent coral-orange
+  if (wallMask) {
+    const mCanvas = document.createElement('canvas');
+    mCanvas.width = customGW;
+    mCanvas.height = customGH;
+    const mCtx = mCanvas.getContext('2d');
+    const imgData = mCtx.createImageData(customGW, customGH);
+    const d = imgData.data;
+    for (let i = 0; i < wallMask.length; i++) {
+      if (wallMask[i]) {
+        const p = i * 4;
+        d[p] = 232; d[p + 1] = 95; d[p + 2] = 48; d[p + 3] = 185;
+      }
+    }
+    mCtx.putImageData(imgData, 0, 0);
+    edCtx.save();
+    edCtx.imageSmoothingEnabled = false;
+    edCtx.drawImage(mCanvas, 0, 0, W, H);
+    edCtx.restore();
+  }
+
+  // Draw crisp hand-drawn vector walls in emerald green
+  vectorWalls.forEach(w => {
+    const pxW = Math.max(3, (w.thickPx / 420) * W);
+    edCtx.save();
+    edCtx.strokeStyle = 'rgba(26, 158, 108, 0.88)';
+    edCtx.lineWidth = pxW;
+    edCtx.lineCap = 'square';
+    edCtx.beginPath();
+    edCtx.moveTo(w.x1 * W, w.y1 * H);
+    edCtx.lineTo(w.x2 * W, w.y2 * H);
+    edCtx.stroke();
+    edCtx.restore();
+  });
+
+  // Draw active drag preview
+  if (edDragState) {
+    if (editorTool === 'line') {
+      const end = getSnapEnd(edDragState.startX, edDragState.startY, edDragState.curX, edDragState.curY, edDragState.shiftKey);
+      const pxW = Math.max(3, (Number(edSize.value) / 420) * W);
+      edCtx.save();
+      edCtx.strokeStyle = 'rgba(16, 185, 129, 0.95)';
+      edCtx.lineWidth = pxW;
+      edCtx.lineCap = 'square';
+      edCtx.setLineDash([8, 5]);
+      edCtx.beginPath();
+      edCtx.moveTo(edDragState.startX * W, edDragState.startY * H);
+      edCtx.lineTo(end.x * W, end.y * H);
+      edCtx.stroke();
+      edCtx.restore();
+    } else if (editorTool === 'boxErase') {
+      const bx = Math.min(edDragState.startX, edDragState.curX) * W;
+      const by = Math.min(edDragState.startY, edDragState.curY) * H;
+      const bw = Math.abs(edDragState.curX - edDragState.startX) * W;
+      const bh = Math.abs(edDragState.curY - edDragState.startY) * H;
+      edCtx.save();
+      edCtx.fillStyle = 'rgba(220, 38, 38, 0.18)';
+      edCtx.strokeStyle = '#DC2626';
+      edCtx.lineWidth = 2;
+      edCtx.setLineDash([6, 4]);
+      edCtx.fillRect(bx, by, bw, bh);
+      edCtx.strokeRect(bx, by, bw, bh);
+      edCtx.restore();
+    }
+  }
+}
+
+function getNormCoords(evt) {
+  const rect = editorCanvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width)),
+    y: Math.max(0, Math.min(1, (evt.clientY - rect.top) / rect.height))
+  };
+}
+
+function paintMaskCircle(nx, ny, val, radiusVal) {
+  if (!wallMask) return;
+  const cx = Math.round(nx * customGW);
+  const cy = Math.round(ny * customGH);
+  const r = Math.max(1, Math.round(radiusVal * 0.55));
+  const r2 = r * r;
+  for (let dy = -r; dy <= r; dy++) {
+    const yy = cy + dy;
+    if (yy < 0 || yy >= customGH) continue;
+    for (let dx = -r; dx <= r; dx++) {
+      if (dx * dx + dy * dy > r2) continue;
+      const xx = cx + dx;
+      if (xx < 0 || xx >= customGW) continue;
+      wallMask[yy * customGW + xx] = val;
+    }
+  }
+}
+
+editorCanvas.addEventListener('pointerdown', (e) => {
+  if (!uploadedImg) return;
+  editorCanvas.setPointerCapture(e.pointerId);
+  const pt = getNormCoords(e);
+  pushUndoSnapshot();
+  edDragState = { startX: pt.x, startY: pt.y, curX: pt.x, curY: pt.y, shiftKey: e.shiftKey };
+  if (editorTool === 'erase') {
+    paintMaskCircle(pt.x, pt.y, 0, Number(edSize.value));
+  } else if (editorTool === 'brush') {
+    paintMaskCircle(pt.x, pt.y, 1, Number(edSize.value));
+  }
+  renderEditorCanvas();
+});
+
+editorCanvas.addEventListener('pointermove', (e) => {
+  if (!edDragState) return;
+  const pt = getNormCoords(e);
+  edDragState.curX = pt.x;
+  edDragState.curY = pt.y;
+  edDragState.shiftKey = e.shiftKey;
+  if (editorTool === 'erase') {
+    paintMaskCircle(pt.x, pt.y, 0, Number(edSize.value));
+  } else if (editorTool === 'brush') {
+    paintMaskCircle(pt.x, pt.y, 1, Number(edSize.value));
+  }
+  renderEditorCanvas();
+});
+
+editorCanvas.addEventListener('pointerup', (e) => {
+  if (!edDragState) return;
+  const pt = getNormCoords(e);
+  if (editorTool === 'line') {
+    const end = getSnapEnd(edDragState.startX, edDragState.startY, pt.x, pt.y, e.shiftKey);
+    const dist = Math.hypot(end.x - edDragState.startX, end.y - edDragState.startY);
+    if (dist > 0.008) {
+      vectorWalls.push({
+        x1: edDragState.startX, y1: edDragState.startY,
+        x2: end.x, y2: end.y,
+        thickPx: Number(edSize.value)
+      });
+    } else {
+      undoStack.pop();
+    }
+  } else if (editorTool === 'boxErase') {
+    const xMin = Math.min(edDragState.startX, pt.x);
+    const xMax = Math.max(edDragState.startX, pt.x);
+    const yMin = Math.min(edDragState.startY, pt.y);
+    const yMax = Math.max(edDragState.startY, pt.y);
+    if (wallMask) {
+      const gx1 = Math.max(0, Math.floor(xMin * customGW));
+      const gx2 = Math.min(customGW - 1, Math.ceil(xMax * customGW));
+      const gy1 = Math.max(0, Math.floor(yMin * customGH));
+      const gy2 = Math.min(customGH - 1, Math.ceil(yMax * customGH));
+      for (let y = gy1; y <= gy2; y++) {
+        for (let x = gx1; x <= gx2; x++) {
+          wallMask[y * customGW + x] = 0;
+        }
+      }
+    }
+    // Also remove vector walls whose midpoint lies inside the erased box
+    vectorWalls = vectorWalls.filter(w => {
+      const mx = (w.x1 + w.x2) / 2;
+      const my = (w.y1 + w.y2) / 2;
+      return !(mx >= xMin && mx <= xMax && my >= yMin && my <= yMax);
+    });
+  }
+  edDragState = null;
+  renderEditorCanvas();
+});
+
+// Sidebar UI bindings
+edToolBtns.forEach(btn => {
+  btn.onclick = () => {
+    edToolBtns.forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    editorTool = btn.dataset.tool;
+  };
+});
+
+function syncSliderLabels() {
+  edSizeVal.textContent = edSize.value;
+  edThreshVal.textContent = edThresh.value;
+  edErodeVal.textContent = edErode.value;
+  edMinAreaVal.textContent = edMinArea.value;
+  edSatVal.textContent = edSat.value;
+}
+
+function rerunAutoDetection() {
+  if (!uploadedImg) return;
+  syncSliderLabels();
+  wallMask = detectWallMask(
+    uploadedImg,
+    Number(edThresh.value),
+    Number(edErode.value),
+    Number(edMinArea.value),
+    Number(edSat.value)
+  );
+  renderEditorCanvas();
+}
+
+edSize.oninput = syncSliderLabels;
+edThresh.oninput = rerunAutoDetection;
+edErode.oninput = rerunAutoDetection;
+edMinArea.oninput = rerunAutoDetection;
+edSat.oninput = rerunAutoDetection;
+edRedetect.onclick = () => { pushUndoSnapshot(); rerunAutoDetection(); };
+
+edClearAuto.onclick = () => {
+  if (!wallMask) return;
+  pushUndoSnapshot();
+  wallMask.fill(0);
+  // Switch straight to straight-wall drawing tool for convenience
+  edToolBtns.forEach(b => b.classList.toggle('active', b.dataset.tool === 'line'));
+  editorTool = 'line';
+  renderEditorCanvas();
+};
+
+edClearVec.onclick = () => {
+  if (vectorWalls.length === 0) return;
+  pushUndoSnapshot();
+  vectorWalls = [];
+  renderEditorCanvas();
+};
+
+edUndo.onclick = performUndo;
+
+window.addEventListener('keydown', (e) => {
+  if (planEditorModal.classList.contains('open') && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    performUndo();
+  }
+});
+
+function openPlanEditor() {
+  if (!uploadedImg) return;
+  setupEditorCanvasSize();
+  syncSliderLabels();
+  renderEditorCanvas();
+  planEditorModal.classList.add('open');
+}
+
+edApply.onclick = () => {
+  planEditorModal.classList.remove('open');
+  build3DFromCustomState();
+};
+edCancel.onclick = () => {
+  planEditorModal.classList.remove('open');
+};
+
+btnOpenEditor.onclick = openPlanEditor;
+
+btnToggleFloorTex.onclick = () => {
+  showFloorTex = !showFloorTex;
+  btnToggleFloorTex.textContent = showFloorTex ? '🗺️ 底圖：原圖' : '⬜ 底圖：純白';
+  build3DFromCustomState();
+};
 
 btnUpload.onclick = () => planFileInput.click();
 planFileInput.onchange = (e) => {
@@ -1378,18 +1976,27 @@ planFileInput.onchange = (e) => {
   const img = new Image();
   img.onload = () => {
     uploadedImg = img;
-    build3DFromUploadedPlan(uploadedImg, Number(threshSlider.value), Number(wallHSlider.value));
+    vectorWalls = [];
+    undoStack = [];
+    wallMask = detectWallMask(
+      uploadedImg,
+      Number(edThresh.value),
+      Number(edErode.value),
+      Number(edMinArea.value),
+      Number(edSat.value)
+    );
+    build3DFromCustomState();
+    openPlanEditor();
     URL.revokeObjectURL(url);
+    planFileInput.value = '';
   };
   img.src = url;
 };
 
-threshSlider.oninput = () => {
-  if (uploadedImg) build3DFromUploadedPlan(uploadedImg, Number(threshSlider.value), Number(wallHSlider.value));
-};
 wallHSlider.oninput = () => {
-  if (uploadedImg) build3DFromUploadedPlan(uploadedImg, Number(threshSlider.value), Number(wallHSlider.value));
+  if (uploadedImg) build3DFromCustomState();
 };
+
 btnResetDemo.onclick = () => {
   customGroup.visible = false;
   model.visible = true;
