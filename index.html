@@ -293,6 +293,8 @@
           <div class="ed-sec-title">1. 手動精修工具</div>
           <div class="ed-tool-grid">
             <button class="ed-tool-btn active" data-tool="line">📏 畫直線牆</button>
+            <button class="ed-tool-btn" data-tool="window">🪟 畫窗戶</button>
+            <button class="ed-tool-btn" data-tool="sliding">🚪 陽台玻璃門</button>
             <button class="ed-tool-btn" data-tool="boxErase">🧹 框選清除</button>
             <button class="ed-tool-btn" data-tool="erase">🧽 橡皮擦</button>
             <button class="ed-tool-btn" data-tool="brush">🖌️ 筆刷補牆</button>
@@ -2135,7 +2137,7 @@ STRICT ACCURACY RULES:
   ? `"walls": Return an empty array [] (structural black walls are extracted directly at pixel precision from the image).`
   : `"walls": Trace ONLY real, visible solid black/dark architectural walls & columns inside plan_bounds as (x1,y1)->(x2,y2). NEVER invent walls where no wall exists.`}
 4. ${withFurn
-  ? `"openings": Detect ONLY clearly visible exterior windows or glass sliding balcony doors ("window") as (x1, y1)->(x2, y2) along exterior walls/balconies. Do NOT trace open door leaves.
+  ? `"openings": Detect ALL clearly visible exterior bedroom/room windows ("window") AND floor-to-ceiling glass sliding balcony doors ("sliding_door") between living room/kitchen and balconies as line segments (x1, y1)->(x2, y2). Look carefully along the left, right, top, and bottom outer edges and balcony dividers! Do NOT trace interior hinged door leaves.
 5. "furniture": Detect ALL clearly drawn furniture & fixtures inside plan_bounds — INCLUDING small low cabinets, sideboards next to TV consoles, entryway shoe cabinets, and bedside nightstands (use type="cabinet") — with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, concise Traditional Chinese "label", and EXACT "facing" ("N"=up/top, "S"=down/bottom, "E"=right, "W"=left):
    - For "bed": "facing" MUST point from HEADBOARD/PILLOWS toward FOOT of bed (e.g. if pillows are at the TOP wall, facing="S"; if pillows are at the LEFT wall, facing="E").
    - For "sofa", "tv_console", "cabinet", "toilet", "vanity", "wardrobe", "fridge", "desk": "facing" points from BACK (wall side) toward FRONT (open room).`
@@ -2182,7 +2184,7 @@ STRICT ACCURACY RULES:
               y1: { type: 'INTEGER' },
               x2: { type: 'INTEGER' },
               y2: { type: 'INTEGER' },
-              kind: { type: 'STRING', enum: ['window', 'door'] }
+              kind: { type: 'STRING', enum: ['window', 'sliding_door', 'door'] }
             },
             required: ['x1', 'y1', 'x2', 'y2', 'kind']
           }
@@ -2287,12 +2289,16 @@ STRICT ACCURACY RULES:
       y1: Math.max(0, Math.min(1, Number(o.y1) / 1000)),
       x2: Math.max(0, Math.min(1, Number(o.x2) / 1000)),
       y2: Math.max(0, Math.min(1, Number(o.y2) / 1000)),
-      kind: o.kind === 'door' ? 'door' : 'window'
+      kind: o.kind === 'sliding_door' ? 'sliding_door' : o.kind === 'door' ? 'door' : 'window'
     })).filter(o => {
       const segLen = Math.hypot(o.x2 - o.x1, o.y2 - o.y1);
-      if (segLen < 0.014 || segLen > 0.28) return false; // reject tiny noise & crazy cross-building lines
-      if (!inBounds((o.x1 + o.x2) / 2, (o.y1 + o.y2) / 2)) return false;
+      if (segLen < 0.016 || segLen > 0.42) return false;
+      const mx = (o.x1 + o.x2) / 2, my = (o.y1 + o.y2) / 2;
+      if (!inBounds(mx, my)) return false;
       if (wallMode === 'black_exact' && o.kind === 'door') return false;
+      // Reject lines cutting straight through the middle of a furniture item
+      const insideFurn = aiFurniture.some(f => mx > f.box[1] + 0.015 && mx < f.box[3] - 0.015 && my > f.box[0] + 0.015 && my < f.box[2] - 0.015);
+      if (insideFurn) return false;
       return true;
     }) : [];
 
@@ -2302,10 +2308,10 @@ STRICT ACCURACY RULES:
       vectorWalls = [];
       const bThresh = edBlackThresh ? Number(edBlackThresh.value) : 105;
       wallMask = extractExactBlackWalls(uploadedImg, bThresh, planBounds, aiFurniture);
-      // Reject floating hallucinated windows whose endpoints don't touch any wall in wallMask!
+      // Generous 7.5% wall proximity check so real exterior windows & balcony sliding doors stay intact while far-floating hallucinations drop
       const nearWall = (nx, ny) => {
         const cx = Math.round(nx * customGW), cy = Math.round(ny * customGH);
-        const rx = Math.round(customGW * 0.032), ry = Math.round(customGH * 0.032);
+        const rx = Math.round(customGW * 0.075), ry = Math.round(customGH * 0.075);
         for (let dy = -ry; dy <= ry; dy += 2) {
           const yy = cy + dy; if (yy < 0 || yy >= customGH) continue;
           for (let dx = -rx; dx <= rx; dx += 2) {
@@ -2561,7 +2567,16 @@ function buildAIOpening3D(opening, worldW, worldD, wallH) {
   g.position.set((wx1 + wx2) / 2, 0, (wz1 + wz2) / 2);
   g.rotation.y = -Math.atan2(dz, dx);
 
-  if (opening.kind === 'window') {
+  if (opening.kind === 'sliding_door') {
+    // Full-height floor-to-ceiling balcony glass sliding door with center mullion
+    const doorTop = Math.min(wallH - 0.06, wallH * 0.94);
+    addCustomPart(g, new THREE.BoxGeometry(len, 0.04, 0.14), matDarkMetal, 0, 0.02, 0);
+    addCustomPart(g, new THREE.BoxGeometry(len, 0.05, 0.14), matDarkMetal, 0, doorTop, 0);
+    addCustomPart(g, new THREE.BoxGeometry(0.05, doorTop, 0.14), matDarkMetal, -len / 2 + 0.025, doorTop / 2, 0);
+    addCustomPart(g, new THREE.BoxGeometry(0.05, doorTop, 0.14), matDarkMetal, len / 2 - 0.025, doorTop / 2, 0);
+    addCustomPart(g, new THREE.BoxGeometry(0.04, doorTop - 0.06, 0.08), matDarkMetal, 0, doorTop / 2, 0);
+    addCustomPart(g, new THREE.BoxGeometry(len - 0.06, doorTop - 0.06, 0.025), matGlass, 0, doorTop / 2, 0, false);
+  } else if (opening.kind === 'window') {
     const sillH = Math.min(0.68, wallH * 0.32);
     const winTop = Math.min(wallH - 0.12, wallH * 0.90);
     const winH = Math.max(0.4, winTop - sillH);
@@ -3203,13 +3218,13 @@ function renderEditorCanvas() {
 
   // 5. Active drag preview
   if (edDragState) {
-    if (editorTool === 'line') {
+    if (editorTool === 'line' || editorTool === 'window' || editorTool === 'sliding') {
       const end = getSnapEnd(edDragState.startX, edDragState.startY, edDragState.curX, edDragState.curY, edDragState.shiftKey);
-      const pxW = Math.max(3, (Number(edSize.value) / 420) * W);
+      const pxW = editorTool === 'line' ? Math.max(3, (Number(edSize.value) / 420) * W) : 6;
       edCtx.save();
-      edCtx.strokeStyle = 'rgba(16, 185, 129, 0.95)';
+      edCtx.strokeStyle = editorTool === 'line' ? 'rgba(16, 185, 129, 0.95)' : editorTool === 'sliding' ? 'rgba(2, 132, 199, 0.95)' : 'rgba(14, 165, 233, 0.95)';
       edCtx.lineWidth = pxW;
-      edCtx.lineCap = 'square';
+      edCtx.lineCap = 'butt';
       edCtx.setLineDash([8, 5]);
       edCtx.beginPath();
       edCtx.moveTo(edDragState.startX * W, edDragState.startY * H);
@@ -3282,14 +3297,22 @@ editorCanvas.addEventListener('pointermove', (e) => {
 editorCanvas.addEventListener('pointerup', (e) => {
   if (!edDragState) return;
   const pt = getNormCoords(e);
-  if (editorTool === 'line') {
+  if (editorTool === 'line' || editorTool === 'window' || editorTool === 'sliding') {
     const end = getSnapEnd(edDragState.startX, edDragState.startY, pt.x, pt.y, e.shiftKey);
     if (Math.hypot(end.x - edDragState.startX, end.y - edDragState.startY) > 0.008) {
-      vectorWalls.push({
-        x1: edDragState.startX, y1: edDragState.startY,
-        x2: end.x, y2: end.y,
-        thickPx: Number(edSize.value), kind: 'interior'
-      });
+      if (editorTool === 'line') {
+        vectorWalls.push({
+          x1: edDragState.startX, y1: edDragState.startY,
+          x2: end.x, y2: end.y,
+          thickPx: Number(edSize.value), kind: 'interior'
+        });
+      } else {
+        aiOpenings.push({
+          x1: edDragState.startX, y1: edDragState.startY,
+          x2: end.x, y2: end.y,
+          kind: editorTool === 'sliding' ? 'sliding_door' : 'window'
+        });
+      }
     } else {
       undoStack.pop();
     }
