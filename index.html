@@ -2136,7 +2136,9 @@ STRICT ACCURACY RULES:
   : `"walls": Trace ONLY real, visible solid black/dark architectural walls & columns inside plan_bounds as (x1,y1)->(x2,y2). NEVER invent walls where no wall exists.`}
 4. ${withFurn
   ? `"openings": Detect ONLY clearly visible exterior windows or glass sliding balcony doors ("window") as (x1, y1)->(x2, y2) along exterior walls/balconies. Do NOT trace open door leaves.
-5. "furniture": Detect ONLY clearly drawn furniture & fixtures inside plan_bounds with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, correct "type", "facing" ("N"|"S"|"E"|"W"), and concise Traditional Chinese "label".`
+5. "furniture": Detect ONLY clearly drawn furniture & fixtures inside plan_bounds with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, correct "type", concise Traditional Chinese "label", and EXACT "facing" ("N"=up/top, "S"=down/bottom, "E"=right, "W"=left):
+   - For "bed": "facing" MUST point from HEADBOARD/PILLOWS toward FOOT of bed (e.g. if pillows are at the TOP wall, facing="S"; if pillows are at the LEFT wall, facing="E").
+   - For "sofa", "tv_console", "toilet", "vanity", "wardrobe", "fridge", "desk": "facing" points from BACK (wall side) toward FRONT (open room).`
   : `"openings": Return [].
 5. "furniture": Return [].`}`;
 
@@ -2580,6 +2582,76 @@ function buildAIOpening3D(opening, worldW, worldD, wallH) {
 }
 
 let aiBedIdx = 0;
+
+// Helper: verify wall-backed furniture (especially beds!) so headboard/back always rests against the real wall in wallMask
+function resolveAccurateFacing(item) {
+  let facing = item.facing || 'S';
+  if (!wallMask) return facing;
+  const wallBackedTypes = new Set(['bed', 'sofa', 'tv_console', 'toilet', 'vanity', 'desk']);
+  if (!wallBackedTypes.has(item.type)) return facing;
+
+  const [ymin, xmin, ymax, xmax] = item.box;
+  const band = 0.022;
+  const sampleWallRatio = (x0, y0, x1, y1) => {
+    const gx0 = Math.max(0, Math.floor(x0 * customGW));
+    const gx1 = Math.min(customGW - 1, Math.ceil(x1 * customGW));
+    const gy0 = Math.max(0, Math.floor(y0 * customGH));
+    const gy1 = Math.min(customGH - 1, Math.ceil(y1 * customGH));
+    let hits = 0, total = 0;
+    for (let y = gy0; y <= gy1; y++) {
+      const row = y * customGW;
+      for (let x = gx0; x <= gx1; x++) {
+        total++;
+        if (wallMask[row + x]) hits++;
+      }
+    }
+    return total > 0 ? hits / total : 0;
+  };
+
+  // Wall density just outside each of the 4 sides of the furniture box
+  const wallN = sampleWallRatio(xmin, ymin - band, xmax, ymin + 0.004);
+  const wallS = sampleWallRatio(xmin, ymax - 0.004, xmax, ymax + band);
+  const wallW = sampleWallRatio(xmin - band, ymin, xmin + 0.004, ymax);
+  const wallE = sampleWallRatio(xmax - 0.004, ymin, xmax + band, ymax);
+
+  // Back side -> facing direction: wall on N => face S; wall on S => face N; wall on W => face E; wall on E => face W
+  const scores = [
+    { dir: 'S', score: wallN },
+    { dir: 'N', score: wallS },
+    { dir: 'E', score: wallW },
+    { dir: 'W', score: wallE }
+  ].sort((a, b) => b.score - a.score);
+
+  const curScore = scores.find(s => s.dir === facing)?.score ?? 0;
+  // If Gemini's chosen back side has almost no wall, while another side clearly sits against a solid wall, auto-correct!
+  if (scores[0].score > 0.22 && curScore < 0.08) {
+    facing = scores[0].dir;
+  }
+  return facing;
+}
+
+// Reusable designer chair with 4 real legs reaching the floor + backrest posts + seat & back cushions
+function addChairWithLegs(parent, px, pz, rotY, seatW = 0.36, seatD = 0.34) {
+  const cg = new THREE.Group();
+  cg.position.set(px, 0, pz);
+  cg.rotation.y = rotY;
+  const seatH = 0.43;
+  const lx = seatW / 2 - 0.035;
+  const lz = seatD / 2 - 0.035;
+  // 4 solid tapered oak legs reaching floor (y=0 .. y=0.42)
+  [[-lx, -lz], [lx, -lz], [-lx, lz], [lx, lz]].forEach(([x, z]) => {
+    addCustomPart(cg, new THREE.CylinderGeometry(0.016, 0.012, seatH - 0.01, 8), matHoneyOak, x, (seatH - 0.01) / 2, z);
+  });
+  // 2 rear backrest support posts connecting seat to backrest
+  [-lx, lx].forEach(x => {
+    addCustomPart(cg, new THREE.CylinderGeometry(0.014, 0.014, 0.30, 8), matHoneyOak, x, seatH + 0.14, -lz);
+  });
+  // Plush cream seat cushion + sage backrest
+  addCustomPart(cg, new RoundedBoxGeometry(seatW, 0.05, seatD, 2, 0.02), matChairCream, 0, seatH, 0);
+  addCustomPart(cg, new RoundedBoxGeometry(seatW, 0.26, 0.045, 2, 0.02), matSageChair, 0, seatH + 0.24, -lz);
+  parent.add(cg);
+}
+
 function buildAIFurniture3D(item, worldW, worldD, wallH) {
   const [ymin, xmin, ymax, xmax] = item.box;
   const cx = -worldW / 2 + ((xmin + xmax) / 2) * worldW;
@@ -2587,71 +2659,99 @@ function buildAIFurniture3D(item, worldW, worldD, wallH) {
   const bw = Math.max(0.18, (xmax - xmin) * worldW * 0.96);
   const bd = Math.max(0.18, (ymax - ymin) * worldD * 0.96);
 
-  // Local group oriented so +Z is "facing" direction
+  const facing = resolveAccurateFacing(item);
+
+  // Local group oriented so +Z is "facing" direction (front) and -Z is back/headboard
   const g = new THREE.Group();
   g.position.set(cx, 0, cz);
   const rotMap = { S: 0, N: Math.PI, E: Math.PI / 2, W: -Math.PI / 2 };
-  const rot = rotMap[item.facing] ?? 0;
-  g.rotation.y = rot;
+  g.rotation.y = rotMap[facing] ?? 0;
 
   // Swap local width/depth when facing E/W so box fits original footprint accurately
-  const swapped = (item.facing === 'E' || item.facing === 'W');
+  const swapped = (facing === 'E' || facing === 'W');
   const w = swapped ? bd : bw;
   const d = swapped ? bw : bd;
 
   switch (item.type) {
     case 'sofa': {
-      addCustomPart(g, new RoundedBoxGeometry(w, 0.24, d, 3, 0.04), matSageSofa, 0, 0.16, 0);
-      addCustomPart(g, new RoundedBoxGeometry(w, 0.42, Math.min(0.24, d * 0.30), 3, 0.05), matSageSofa, 0, 0.44, -d / 2 + Math.min(0.12, d * 0.15));
+      // 4 real sleek legs under the sofa
+      const lx = w / 2 - 0.10, lz = d / 2 - 0.10;
+      [[-lx, -lz], [lx, -lz], [-lx, lz], [lx, lz]].forEach(([x, z]) => {
+        addCustomPart(g, new THREE.CylinderGeometry(0.022, 0.016, 0.10, 8), matDarkMetal, x, 0.05, z);
+      });
+      addCustomPart(g, new RoundedBoxGeometry(w, 0.24, d, 3, 0.04), matSageSofa, 0, 0.21, 0);
+      addCustomPart(g, new RoundedBoxGeometry(w, 0.42, Math.min(0.24, d * 0.30), 3, 0.05), matSageSofa, 0, 0.48, -d / 2 + Math.min(0.12, d * 0.15));
       const armW = Math.min(0.16, w * 0.12);
-      addCustomPart(g, new RoundedBoxGeometry(armW, 0.34, d * 0.92, 3, 0.04), matSageSofa, -w / 2 + armW / 2, 0.33, 0.02);
-      addCustomPart(g, new RoundedBoxGeometry(armW, 0.34, d * 0.92, 3, 0.04), matSageSofa, w / 2 - armW / 2, 0.33, 0.02);
+      addCustomPart(g, new RoundedBoxGeometry(armW, 0.34, d * 0.92, 3, 0.04), matSageSofa, -w / 2 + armW / 2, 0.38, 0.02);
+      addCustomPart(g, new RoundedBoxGeometry(armW, 0.34, d * 0.92, 3, 0.04), matSageSofa, w / 2 - armW / 2, 0.38, 0.02);
       const pMat = (Math.round(cx * 10) % 2 === 0) ? matOrangePillow : matYellowPillow;
-      addCustomPart(g, new RoundedBoxGeometry(Math.min(0.32, w * 0.22), 0.24, 0.12, 3, 0.04), pMat, -w * 0.26, 0.40, -d * 0.22);
-      addCustomPart(g, new RoundedBoxGeometry(Math.min(0.32, w * 0.22), 0.24, 0.12, 3, 0.04), matWhitePillow, w * 0.26, 0.40, -d * 0.22);
+      addCustomPart(g, new RoundedBoxGeometry(Math.min(0.32, w * 0.22), 0.24, 0.12, 3, 0.04), pMat, -w * 0.26, 0.45, -d * 0.22);
+      addCustomPart(g, new RoundedBoxGeometry(Math.min(0.32, w * 0.22), 0.24, 0.12, 3, 0.04), matWhitePillow, w * 0.26, 0.45, -d * 0.22);
       break;
     }
     case 'bed': {
       const duvetMat = (aiBedIdx++ % 2 === 0) ? matBedMint : matBedButter;
-      addCustomPart(g, new RoundedBoxGeometry(w, 0.18, d, 2, 0.02), matHoneyOak, 0, 0.10, 0);
-      addCustomPart(g, new RoundedBoxGeometry(w * 0.94, 0.20, d * 0.94, 3, 0.04), matBedWhite, 0, 0.28, 0.01);
-      addCustomPart(g, new RoundedBoxGeometry(w * 0.96, 0.09, d * 0.62, 3, 0.03), duvetMat, 0, 0.39, d * 0.15);
-      addCustomPart(g, new RoundedBoxGeometry(w, 0.68, 0.09, 2, 0.02), matHoneyOak, 0, 0.42, -d / 2 + 0.045);
+      // 4 real oak bed legs + solid wooden frame
+      const lx = w / 2 - 0.08, lz = d / 2 - 0.08;
+      [[-lx, -lz], [lx, -lz], [-lx, lz], [lx, lz]].forEach(([x, z]) => {
+        addCustomPart(g, new THREE.CylinderGeometry(0.026, 0.022, 0.12, 8), matHoneyOak, x, 0.06, z);
+      });
+      addCustomPart(g, new RoundedBoxGeometry(w, 0.15, d, 2, 0.02), matHoneyOak, 0, 0.17, 0);
+      addCustomPart(g, new RoundedBoxGeometry(w * 0.94, 0.19, d * 0.93, 3, 0.04), matBedWhite, 0, 0.33, 0.02);
+      addCustomPart(g, new RoundedBoxGeometry(w * 0.96, 0.08, d * 0.60, 3, 0.03), duvetMat, 0, 0.43, d * 0.16);
+      addCustomPart(g, new RoundedBoxGeometry(w * 0.97, 0.04, d * 0.18, 2, 0.02), matThrowWarm, 0, 0.46, d * 0.34);
+      // Tall oak headboard strictly at -d/2 (wall side)
+      addCustomPart(g, new RoundedBoxGeometry(w, 0.78, 0.08, 2, 0.02), matHoneyOak, 0, 0.45, -d / 2 + 0.04);
       const numP = w > 1.05 ? 2 : 1;
       for (let i = 0; i < numP; i++) {
         const px = numP === 2 ? (i === 0 ? -w * 0.23 : w * 0.23) : 0;
-        addCustomPart(g, new RoundedBoxGeometry(w * (numP === 2 ? 0.38 : 0.65), 0.13, Math.min(0.34, d * 0.22), 3, 0.04), matWhitePillow, px, 0.44, -d * 0.32);
+        addCustomPart(g, new RoundedBoxGeometry(w * (numP === 2 ? 0.38 : 0.65), 0.13, Math.min(0.32, d * 0.20), 3, 0.04), matWhitePillow, px, 0.48, -d * 0.31);
       }
       break;
     }
     case 'dining_table': {
-      const td = d * 0.56;
-      addCustomPart(g, new RoundedBoxGeometry(w * 0.96, 0.06, td, 2, 0.015), matHoneyOak, 0, 0.72, 0);
-      const lx = w * 0.48 - 0.08, lz = td / 2 - 0.07;
+      // Ensure chairs always line up along the LONGER axis of the dining table
+      const longAlongX = w >= d;
+      const tw = longAlongX ? w * 0.94 : d * 0.94;
+      const td = (longAlongX ? d : w) * 0.54;
+      const tableGroup = new THREE.Group();
+      if (!longAlongX) tableGroup.rotation.y = Math.PI / 2;
+
+      addCustomPart(tableGroup, new RoundedBoxGeometry(tw, 0.055, td, 2, 0.015), matHoneyOak, 0, 0.72, 0);
+      const lx = tw / 2 - 0.08, lz = td / 2 - 0.07;
       [[-lx, -lz], [lx, -lz], [-lx, lz], [lx, lz]].forEach(([x, z]) => {
-        addCustomPart(g, new THREE.CylinderGeometry(0.026, 0.022, 0.70, 10), matHoneyOak, x, 0.35, z);
+        addCustomPart(tableGroup, new THREE.CylinderGeometry(0.026, 0.020, 0.70, 10), matHoneyOak, x, 0.35, z);
       });
-      const count = Math.max(1, Math.min(3, Math.round(w / 0.58)));
-      const seatZ = Math.min(d * 0.34, td / 2 + 0.10);
-      const backZ = Math.min(d * 0.47, seatZ + 0.14);
+
+      const spanD = longAlongX ? d : w;
+      const count = Math.max(1, Math.min(3, Math.round(tw / 0.56)));
+      const chairZ = Math.min(spanD * 0.35, td / 2 + 0.12);
       for (let i = 0; i < count; i++) {
-        const px = count === 1 ? 0 : -w * 0.30 + (i / (count - 1)) * w * 0.60;
-        [-1, 1].forEach(side => {
-          addCustomPart(g, new RoundedBoxGeometry(0.34, 0.05, 0.28, 2, 0.02), matChairCream, px, 0.43, side * seatZ);
-          addCustomPart(g, new RoundedBoxGeometry(0.34, 0.30, 0.045, 2, 0.02), matSageChair, px, 0.60, side * backZ);
-        });
+        const px = count === 1 ? 0 : -tw * 0.30 + (i / (count - 1)) * tw * 0.60;
+        // North-side chair faces +Z (toward table); South-side chair faces -Z (toward table)
+        addChairWithLegs(tableGroup, px, -chairZ, 0, 0.34, 0.30);
+        addChairWithLegs(tableGroup, px, chairZ, Math.PI, 0.34, 0.30);
       }
+      g.add(tableGroup);
       break;
     }
     case 'coffee_table': {
-      addCustomPart(g, new RoundedBoxGeometry(w, 0.05, d, 2, 0.015), matHoneyOak, 0, 0.36, 0);
-      addCustomPart(g, new THREE.BoxGeometry(w * 0.82, 0.30, d * 0.78), matDarkMetal, 0, 0.16, 0);
+      addCustomPart(g, new RoundedBoxGeometry(w, 0.045, d, 2, 0.015), matHoneyOak, 0, 0.38, 0);
+      addCustomPart(g, new RoundedBoxGeometry(w * 0.86, 0.025, d * 0.80, 2, 0.01), matCabinetLight, 0, 0.14, 0);
+      const lx = w / 2 - 0.07, lz = d / 2 - 0.07;
+      [[-lx, -lz], [lx, -lz], [-lx, lz], [lx, lz]].forEach(([x, z]) => {
+        addCustomPart(g, new THREE.CylinderGeometry(0.018, 0.015, 0.36, 8), matDarkMetal, x, 0.18, z);
+      });
       break;
     }
     case 'tv_console': {
-      addCustomPart(g, new RoundedBoxGeometry(w, 0.42, d, 2, 0.02), matCabinetLight, 0, 0.23, 0);
-      addCustomPart(g, new THREE.BoxGeometry(w * 0.72, 0.58, 0.045), matTVScreen, 0, 0.78, -d * 0.12);
-      addCustomPart(g, new THREE.BoxGeometry(0.18, 0.10, 0.10), matDarkMetal, 0, 0.48, -d * 0.12);
+      const lx = w / 2 - 0.09, lz = d / 2 - 0.07;
+      [[-lx, -lz], [lx, -lz], [-lx, lz], [lx, lz]].forEach(([x, z]) => {
+        addCustomPart(g, new THREE.CylinderGeometry(0.018, 0.014, 0.12, 8), matDarkMetal, x, 0.06, z);
+      });
+      addCustomPart(g, new RoundedBoxGeometry(w, 0.34, d, 2, 0.02), matCabinetLight, 0, 0.28, 0);
+      addCustomPart(g, new THREE.BoxGeometry(w * 0.68, 0.58, 0.045), matTVScreen, 0, 0.82, -d * 0.10);
+      addCustomPart(g, new THREE.BoxGeometry(0.20, 0.10, 0.10), matDarkMetal, 0, 0.50, -d * 0.10);
       break;
     }
     case 'wardrobe': {
@@ -2697,9 +2797,17 @@ function buildAIFurniture3D(item, worldW, worldD, wallH) {
       break;
     }
     case 'desk': {
-      addCustomPart(g, new RoundedBoxGeometry(w, 0.05, d, 2, 0.015), matHoneyOak, 0, 0.72, 0);
-      addCustomPart(g, new THREE.BoxGeometry(0.05, 0.70, d * 0.88), matDarkMetal, -w / 2 + 0.05, 0.35, 0);
-      addCustomPart(g, new THREE.BoxGeometry(0.05, 0.70, d * 0.88), matDarkMetal, w / 2 - 0.05, 0.35, 0);
+      const deskD = Math.min(d * 0.62, 0.62);
+      const deskZ = -d / 2 + deskD / 2;
+      addCustomPart(g, new RoundedBoxGeometry(w, 0.045, deskD, 2, 0.015), matHoneyOak, 0, 0.72, deskZ);
+      const lx = w / 2 - 0.06, lz = deskD / 2 - 0.05;
+      [[-lx, deskZ - lz], [lx, deskZ - lz], [-lx, deskZ + lz], [lx, deskZ + lz]].forEach(([x, z]) => {
+        addCustomPart(g, new THREE.CylinderGeometry(0.020, 0.016, 0.70, 8), matDarkMetal, x, 0.35, z);
+      });
+      // Tucked-in 4-legged study chair facing the desk (-Z)
+      if (d > 0.52) {
+        addChairWithLegs(g, 0, Math.min(d / 2 - 0.16, deskZ + deskD / 2 + 0.16), Math.PI, Math.min(0.36, w * 0.55), 0.32);
+      }
       break;
     }
     case 'washer': {
