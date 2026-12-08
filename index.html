@@ -271,6 +271,11 @@
             <input id="edBlackThresh" type="range" min="55" max="155" value="105">
             <span class="ed-val" id="edBlackThreshVal">105</span>
           </div>
+          <div class="ed-row" id="edBlackThickRow" style="font-size:11px;color:#334155;">
+            <span>去細線厚度</span>
+            <input id="edBlackMinThick" type="range" min="2" max="5" step="1" value="3">
+            <span class="ed-val" id="edBlackMinThickVal">3px</span>
+          </div>
           <div style="display:flex;flex-direction:column;gap:4px;font-size:11px;color:#334155;">
             <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
               <input id="edAiWithFurn" type="checkbox" checked> 同時辨識門窗、地板分區與 3D 家具
@@ -1597,19 +1602,24 @@ const edAiWallMode = document.getElementById('edAiWallMode');
 const edBlackThresh = document.getElementById('edBlackThresh');
 const edBlackThreshVal = document.getElementById('edBlackThreshVal');
 const edBlackThreshRow = document.getElementById('edBlackThreshRow');
+const edBlackMinThick = document.getElementById('edBlackMinThick');
+const edBlackMinThickVal = document.getElementById('edBlackMinThickVal');
+const edBlackThickRow = document.getElementById('edBlackThickRow');
 const edAiWithFurn = document.getElementById('edAiWithFurn');
 
 if (edAiWallMode) {
   edAiWallMode.addEventListener('change', () => {
-    if (edBlackThreshRow) edBlackThreshRow.style.display = edAiWallMode.value === 'black_exact' ? 'flex' : 'none';
+    const show = edAiWallMode.value === 'black_exact' ? 'flex' : 'none';
+    if (edBlackThreshRow) edBlackThreshRow.style.display = show;
+    if (edBlackThickRow) edBlackThickRow.style.display = show;
   });
 }
 
-// 100% Pixel-Exact Black-Block Wall Extractor (600px + 2x2 solid-block filter + furniture-interior outline cleanup!)
+// 100% Pixel-Exact Black-Block Wall Extractor (640px + KxK solid-block opening: erases all 1-2px thin black lines while preserving 3px+ interior walls!)
 function extractExactBlackWalls(img, thresh, planBounds, furnitureList) {
   const aspect = img.width / img.height;
-  const GW = 600;
-  const GH = Math.max(140, Math.round(GW / aspect));
+  const GW = 640;
+  const GH = Math.max(150, Math.round(GW / aspect));
   customGW = GW;
   customGH = GH;
 
@@ -1621,7 +1631,7 @@ function extractExactBlackWalls(img, thresh, planBounds, furnitureList) {
   octx.drawImage(img, 0, 0, GW, GH);
   const data = octx.getImageData(0, 0, GW, GH).data;
 
-  const pad = 0.12; // generous padding so protruding structural columns are NEVER clipped
+  const pad = 0.12;
   const gxMin = planBounds ? Math.max(0, Math.floor((planBounds[1] - pad) * GW)) : 0;
   const gxMax = planBounds ? Math.min(GW - 1, Math.ceil((planBounds[3] + pad) * GW)) : GW - 1;
   const gyMin = planBounds ? Math.max(0, Math.floor((planBounds[0] - pad) * GH)) : 0;
@@ -1635,27 +1645,45 @@ function extractExactBlackWalls(img, thresh, planBounds, furnitureList) {
       if (a < 128) continue;
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       const sat = Math.max(r, g, b) - Math.min(r, g, b);
-      // True solid black/charcoal structural walls & thin interior partitions
       if (lum < thresh && sat < 45) raw[y * GW + x] = 1;
     }
   }
 
-  // 2x2 solid-block opening: keeps every 2px+ solid black wall (fridge/bathroom/interior partitions)
-  // while cleanly erasing all 1px thin strokes (door arcs, furniture outlines, arrows, text)!
+  // Exact KxK solid-block opening (default K=3):
+  // Any thin black line thinner than K pixels (furniture outlines, chair edges, bed borders, balcony frames, door arcs, text) is 100% ERASED!
+  // Every real solid wall & thin interior partition (>= K px thick) is 100% PRESERVED!
+  const K = edBlackMinThick ? Math.max(2, Math.min(5, Number(edBlackMinThick.value))) : 3;
+  // Fast 2D prefix sum for O(1) KxK block check
+  const pW = GW + 1;
+  const psum = new Int32Array(pW * (GH + 1));
+  for (let y = 0; y < GH; y++) {
+    let rowSum = 0;
+    const srcRow = y * GW;
+    const dstRow = (y + 1) * pW;
+    const prevRow = y * pW;
+    for (let x = 0; x < GW; x++) {
+      rowSum += raw[srcRow + x];
+      psum[dstRow + x + 1] = psum[prevRow + x + 1] + rowSum;
+    }
+  }
+
+  const K2 = K * K;
   const cur = new Uint8Array(GW * GH);
-  for (let y = 0; y < GH - 1; y++) {
-    const r0 = y * GW, r1 = r0 + GW;
-    for (let x = 0; x < GW - 1; x++) {
-      if (raw[r0 + x] && raw[r0 + x + 1] && raw[r1 + x] && raw[r1 + x + 1]) {
-        cur[r0 + x] = 1;
-        cur[r0 + x + 1] = 1;
-        cur[r1 + x] = 1;
-        cur[r1 + x + 1] = 1;
+  for (let y = 0; y <= GH - K; y++) {
+    const rTop = y * pW;
+    const rBot = (y + K) * pW;
+    for (let x = 0; x <= GW - K; x++) {
+      const cnt = psum[rBot + x + K] - psum[rTop + x + K] - psum[rBot + x] + psum[rTop + x];
+      if (cnt === K2) {
+        for (let dy = 0; dy < K; dy++) {
+          const outRow = (y + dy) * GW + x;
+          for (let dx = 0; dx < K; dx++) cur[outRow + dx] = 1;
+        }
       }
     }
   }
 
-  // Erase thin dark outlines/shadows strictly INSIDE AI furniture interiors (inset by 4px so adjacent real walls are NEVER touched!)
+  // Erase any dark marks strictly INSIDE AI furniture interiors (inset by 4px so adjacent real walls are NEVER touched)
   if (Array.isArray(furnitureList) && furnitureList.length > 0) {
     const inset = 4;
     for (const f of furnitureList) {
@@ -1671,8 +1699,8 @@ function extractExactBlackWalls(img, thresh, planBounds, furnitureList) {
     }
   }
 
-  // Connected-component min-area filter: drops stray thin chair/bed/stool shadow slivers while keeping all real walls!
-  const minArea = 100;
+  // Connected-component min-area filter: drops stray tiny dark specks while keeping all real walls
+  const minArea = 140;
   const visited = new Uint8Array(GW * GH);
   const queue = new Int32Array(GW * GH);
   const comp = [];
@@ -1696,12 +1724,10 @@ function extractExactBlackWalls(img, thresh, planBounds, furnitureList) {
     }
   }
 
-  // Smooth, fill & straighten without erasing thin 2-3px interior walls:
-  // 1. Morphological closing (fills internal JPEG pinholes & unfilled specks)
+  // Smooth, fill & straighten without erasing thin interior walls:
   let clean = morphPass(cur, GW, GH, true);
   clean = morphPass(clean, GW, GH, false);
 
-  // 2. Fill 1-2px horizontal/vertical micro-gaps inside walls
   for (let y = 2; y < GH - 2; y++) {
     const row = y * GW;
     for (let x = 2; x < GW - 2; x++) {
@@ -1713,8 +1739,6 @@ function extractExactBlackWalls(img, thresh, planBounds, furnitureList) {
     }
   }
 
-  // 3. 4 passes of dent-fill (3+ of 4 neighbors=1 -> fill) & 1px spike-trim (<=1 of 4 neighbors=1 -> trim)
-  // Flattens wavy/jagged wall edges into crisp straight lines while 100% preserving 2px+ thin walls & 90° corners!
   for (let pass = 0; pass < 4; pass++) {
     const next = new Uint8Array(clean);
     for (let y = 1; y < GH - 1; y++) {
@@ -1732,16 +1756,17 @@ function extractExactBlackWalls(img, thresh, planBounds, furnitureList) {
   return clean;
 }
 
-if (edBlackThresh) {
-  edBlackThresh.addEventListener('input', () => {
-    if (edBlackThreshVal) edBlackThreshVal.textContent = edBlackThresh.value;
-    if (uploadedImg && edAiWallMode && edAiWallMode.value === 'black_exact') {
-      wallMask = extractExactBlackWalls(uploadedImg, Number(edBlackThresh.value), lastPlanBounds, aiFurniture);
-      renderEditorCanvas();
-      build3DFromCustomState();
-    }
-  });
+function refreshBlackWallsLive() {
+  if (edBlackThreshVal && edBlackThresh) edBlackThreshVal.textContent = edBlackThresh.value;
+  if (edBlackMinThickVal && edBlackMinThick) edBlackMinThickVal.textContent = edBlackMinThick.value + 'px';
+  if (uploadedImg && edAiWallMode && edAiWallMode.value === 'black_exact') {
+    wallMask = extractExactBlackWalls(uploadedImg, Number(edBlackThresh.value), lastPlanBounds, aiFurniture);
+    renderEditorCanvas();
+    build3DFromCustomState();
+  }
 }
+if (edBlackThresh) edBlackThresh.addEventListener('input', refreshBlackWallsLive);
+if (edBlackMinThick) edBlackMinThick.addEventListener('input', refreshBlackWallsLive);
 
 // Draw a subtle 0..1000 numbered coordinate ruler grid onto the temp image sent to Gemini
 // (Dramatically cuts VLM coordinate drift by letting Gemini read exact grid coordinates!)
