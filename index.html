@@ -1605,8 +1605,8 @@ if (edAiWallMode) {
   });
 }
 
-// 100% Pixel-Exact Black-Block Wall Extractor (600px + 2x2 solid-block filter: preserves ALL 2px+ thin interior black walls while erasing 1px strokes!)
-function extractExactBlackWalls(img, thresh, planBounds) {
+// 100% Pixel-Exact Black-Block Wall Extractor (600px + 2x2 solid-block filter + furniture-interior outline cleanup!)
+function extractExactBlackWalls(img, thresh, planBounds, furnitureList) {
   const aspect = img.width / img.height;
   const GW = 600;
   const GH = Math.max(140, Math.round(GW / aspect));
@@ -1655,8 +1655,24 @@ function extractExactBlackWalls(img, thresh, planBounds) {
     }
   }
 
-  // Connected-component min-area filter: drops tiny isolated dark specks
-  const minArea = 38;
+  // Erase thin dark outlines/shadows strictly INSIDE AI furniture interiors (inset by 4px so adjacent real walls are NEVER touched!)
+  if (Array.isArray(furnitureList) && furnitureList.length > 0) {
+    const inset = 4;
+    for (const f of furnitureList) {
+      const [ymin, xmin, ymax, xmax] = f.box;
+      const fx1 = Math.max(0, Math.floor(xmin * GW) + inset);
+      const fx2 = Math.min(GW - 1, Math.ceil(xmax * GW) - inset);
+      const fy1 = Math.max(0, Math.floor(ymin * GH) + inset);
+      const fy2 = Math.min(GH - 1, Math.ceil(ymax * GH) - inset);
+      for (let y = fy1; y <= fy2; y++) {
+        const row = y * GW;
+        for (let x = fx1; x <= fx2; x++) cur[row + x] = 0;
+      }
+    }
+  }
+
+  // Connected-component min-area filter: drops stray thin chair/bed/stool shadow slivers while keeping all real walls!
+  const minArea = 100;
   const visited = new Uint8Array(GW * GH);
   const queue = new Int32Array(GW * GH);
   const comp = [];
@@ -1686,7 +1702,7 @@ if (edBlackThresh) {
   edBlackThresh.addEventListener('input', () => {
     if (edBlackThreshVal) edBlackThreshVal.textContent = edBlackThresh.value;
     if (uploadedImg && edAiWallMode && edAiWallMode.value === 'black_exact') {
-      wallMask = extractExactBlackWalls(uploadedImg, Number(edBlackThresh.value), lastPlanBounds);
+      wallMask = extractExactBlackWalls(uploadedImg, Number(edBlackThresh.value), lastPlanBounds, aiFurniture);
       renderEditorCanvas();
       build3DFromCustomState();
     }
@@ -2192,6 +2208,19 @@ STRICT ACCURACY RULES:
       };
     }).filter(r => (r.box[2] - r.box[0]) > 0.03 && (r.box[3] - r.box[1]) > 0.03);
 
+    aiFurniture = withFurn ? (parsed.furniture || []).filter(f => Array.isArray(f.box) && f.box.length === 4).map(f => {
+      const ymin = Math.max(0, Math.min(1, Number(f.box[0]) / 1000));
+      const xmin = Math.max(0, Math.min(1, Number(f.box[1]) / 1000));
+      const ymax = Math.max(0, Math.min(1, Number(f.box[2]) / 1000));
+      const xmax = Math.max(0, Math.min(1, Number(f.box[3]) / 1000));
+      return {
+        type: f.type,
+        box: [Math.min(ymin, ymax), Math.min(xmin, xmax), Math.max(ymin, ymax), Math.max(xmin, xmax)],
+        facing: f.facing || 'S',
+        label: f.label || f.type
+      };
+    }).filter(f => (f.box[2] - f.box[0]) > 0.015 && (f.box[3] - f.box[1]) > 0.015 && inBounds((f.box[1] + f.box[3]) / 2, (f.box[0] + f.box[2]) / 2)) : [];
+
     aiOpenings = withFurn ? (parsed.openings || []).map(o => ({
       x1: Math.max(0, Math.min(1, Number(o.x1) / 1000)),
       y1: Math.max(0, Math.min(1, Number(o.y1) / 1000)),
@@ -2199,18 +2228,19 @@ STRICT ACCURACY RULES:
       y2: Math.max(0, Math.min(1, Number(o.y2) / 1000)),
       kind: o.kind === 'door' ? 'door' : 'window'
     })).filter(o => {
-      if (Math.hypot(o.x2 - o.x1, o.y2 - o.y1) < 0.014) return false;
+      const segLen = Math.hypot(o.x2 - o.x1, o.y2 - o.y1);
+      if (segLen < 0.014 || segLen > 0.28) return false; // reject tiny noise & crazy cross-building lines
       if (!inBounds((o.x1 + o.x2) / 2, (o.y1 + o.y2) / 2)) return false;
-      if (wallMode === 'black_exact' && o.kind === 'door') return false; // black walls already have exact doorway gaps!
+      if (wallMode === 'black_exact' && o.kind === 'door') return false;
       return true;
     }) : [];
 
     let wallSummary = '';
     if (wallMode === 'black_exact') {
-      // 100% Pixel-Exact Black Wall Extraction: ZERO extra walls, ZERO missing walls!
+      // 100% Pixel-Exact Black Wall Extraction + furniture-interior outline cleanup!
       vectorWalls = [];
       const bThresh = edBlackThresh ? Number(edBlackThresh.value) : 105;
-      wallMask = extractExactBlackWalls(uploadedImg, bThresh, planBounds);
+      wallMask = extractExactBlackWalls(uploadedImg, bThresh, planBounds, aiFurniture);
       // Reject floating hallucinated windows whose endpoints don't touch any wall in wallMask!
       const nearWall = (nx, ny) => {
         const cx = Math.round(nx * customGW), cy = Math.round(ny * customGH);
@@ -2232,19 +2262,6 @@ STRICT ACCURACY RULES:
       vectorWalls = carveWallsByOpenings(snapped.walls, aiOpenings);
       wallSummary = `${vectorWalls.length} 道 AI 向量牆`;
     }
-
-    aiFurniture = withFurn ? (parsed.furniture || []).filter(f => Array.isArray(f.box) && f.box.length === 4).map(f => {
-      const ymin = Math.max(0, Math.min(1, Number(f.box[0]) / 1000));
-      const xmin = Math.max(0, Math.min(1, Number(f.box[1]) / 1000));
-      const ymax = Math.max(0, Math.min(1, Number(f.box[2]) / 1000));
-      const xmax = Math.max(0, Math.min(1, Number(f.box[3]) / 1000));
-      return {
-        type: f.type,
-        box: [Math.min(ymin, ymax), Math.min(xmin, xmax), Math.max(ymin, ymax), Math.max(xmin, xmax)],
-        facing: f.facing || 'S',
-        label: f.label || f.type
-      };
-    }).filter(f => (f.box[2] - f.box[0]) > 0.015 && (f.box[3] - f.box[1]) > 0.015 && inBounds((f.box[1] + f.box[3]) / 2, (f.box[0] + f.box[2]) / 2)) : [];
 
     // Hide the raw 2D floor plan image automatically and show clean CG wood + tile floor paving!
     floorMode = 'wood';
