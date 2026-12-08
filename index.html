@@ -233,7 +233,7 @@
   <button class="mini-btn" id="btnOpenEditor" style="background:#2563EB;">🤖 AI 辨識 / 精修牆面</button>
   <label style="display:flex;align-items:center;gap:5px;">牆高 <input id="wallHSlider" type="range" min="1.0" max="3.2" step="0.1" value="2.2"></label>
   <button class="mini-btn" id="btnToggleFurn" style="background:#2F6E57;">🪑 3D 家具：開</button>
-  <button class="mini-btn" id="btnToggleFloorTex" style="background:#6E655A;">🗺️ 地板：原圖</button>
+  <button class="mini-btn" id="btnToggleFloorTex" style="background:#6E655A;">🪵 地板：木紋</button>
   <button class="mini-btn" id="btnResetDemo">🏠 回到 CG 範例</button>
 </div>
 
@@ -1469,7 +1469,7 @@ let wallMask = null;          // Uint8Array(customGW * customGH)
 let vectorWalls = [];         // [{ x1, y1, x2, y2, thickPx, kind }] in normalized [0..1]
 let aiOpenings = [];          // [{ x1, y1, x2, y2, kind: 'window'|'door' }]
 let aiFurniture = [];         // [{ type, box: [ymin,xmin,ymax,xmax] in 0..1, facing, label }]
-let floorMode = 'plan';       // 'plan' | 'wood' | 'white'
+let floorMode = 'wood';       // 'wood' | 'white' | 'plan'
 let showAIFurniture = true;
 let editorTool = 'line';      // 'line' | 'boxErase' | 'erase' | 'brush'
 let undoStack = [];
@@ -1812,10 +1812,102 @@ function snapAndCleanAIWalls(rawWalls, img, enablePixelSnap, planBounds) {
     }
   }
 
+  // 4. Collinear Axis Alignment: align nearly-collinear horizontal/vertical walls (eliminates tiny steps)
+  const AXIS_SNAP = 0.015;
+  const hWalls = walls.filter(w => Math.abs(w.y1 - w.y2) < 0.004);
+  const vWalls = walls.filter(w => Math.abs(w.x1 - w.x2) < 0.004);
+  for (let i = 0; i < hWalls.length; i++) {
+    for (let j = i + 1; j < hWalls.length; j++) {
+      if (Math.abs(hWalls[i].y1 - hWalls[j].y1) < AXIS_SNAP) {
+        const ym = (hWalls[i].y1 + hWalls[j].y1) / 2;
+        hWalls[i].y1 = hWalls[i].y2 = ym;
+        hWalls[j].y1 = hWalls[j].y2 = ym;
+      }
+    }
+  }
+  for (let i = 0; i < vWalls.length; i++) {
+    for (let j = i + 1; j < vWalls.length; j++) {
+      if (Math.abs(vWalls[i].x1 - vWalls[j].x1) < AXIS_SNAP) {
+        const xm = (vWalls[i].x1 + vWalls[j].x1) / 2;
+        vWalls[i].x1 = vWalls[i].x2 = xm;
+        vWalls[j].x1 = vWalls[j].x2 = xm;
+      }
+    }
+  }
+
+  // 5. T-Junction Snapping: snap wall endpoints cleanly onto nearby perpendicular walls
+  const TJUNC_R = 0.032;
+  for (const w of walls) {
+    const isH = Math.abs(w.y1 - w.y2) < 0.004;
+    const isV = Math.abs(w.x1 - w.x2) < 0.004;
+    if (isH) {
+      for (const vw of vWalls) {
+        if (vw === w) continue;
+        const vyMin = Math.min(vw.y1, vw.y2) - 0.02;
+        const vyMax = Math.max(vw.y1, vw.y2) + 0.02;
+        if (w.y1 >= vyMin && w.y1 <= vyMax) {
+          if (Math.abs(w.x1 - vw.x1) <= TJUNC_R) w.x1 = vw.x1;
+          if (Math.abs(w.x2 - vw.x1) <= TJUNC_R) w.x2 = vw.x1;
+        }
+      }
+    } else if (isV) {
+      for (const hw of hWalls) {
+        if (hw === w) continue;
+        const hxMin = Math.min(hw.x1, hw.x2) - 0.02;
+        const hxMax = Math.max(hw.x1, hw.x2) + 0.02;
+        if (w.x1 >= hxMin && w.x1 <= hxMax) {
+          if (Math.abs(w.y1 - hw.y1) <= TJUNC_R) w.y1 = hw.y1;
+          if (Math.abs(w.y2 - hw.y1) <= TJUNC_R) w.y2 = hw.y1;
+        }
+      }
+    }
+  }
+
   return {
     walls: walls.filter(w => Math.hypot(w.x2 - w.x1, w.y2 - w.y1) >= 0.014),
     rejectedGhosts
   };
+}
+
+// Split walls cleanly where a window or door opening overlaps them (prevents solid walls blocking doors/windows!)
+function carveWallsByOpenings(walls, openings) {
+  if (!openings || openings.length === 0) return walls;
+  let current = walls.map(w => ({ ...w }));
+  const PERP_TOL = 0.032;
+
+  for (const o of openings) {
+    const oIsH = Math.abs(o.y1 - o.y2) < Math.abs(o.x1 - o.x2);
+    const oMin = oIsH ? Math.min(o.x1, o.x2) : Math.min(o.y1, o.y2);
+    const oMax = oIsH ? Math.max(o.x1, o.x2) : Math.max(o.y1, o.y2);
+    const oAxis = oIsH ? (o.y1 + o.y2) / 2 : (o.x1 + o.x2) / 2;
+
+    const next = [];
+    for (const w of current) {
+      const wIsH = Math.abs(w.y1 - w.y2) < 0.005;
+      const wIsV = Math.abs(w.x1 - w.x2) < 0.005;
+      if (oIsH && wIsH && Math.abs(w.y1 - oAxis) < PERP_TOL) {
+        const wMin = Math.min(w.x1, w.x2), wMax = Math.max(w.x1, w.x2);
+        if (oMax > wMin + 0.005 && oMin < wMax - 0.005) {
+          // Snap opening onto exact wall axis
+          o.y1 = o.y2 = w.y1;
+          if (oMin - wMin > 0.014) next.push({ ...w, x1: wMin, x2: oMin });
+          if (wMax - oMax > 0.014) next.push({ ...w, x1: oMax, x2: wMax });
+          continue;
+        }
+      } else if (!oIsH && wIsV && Math.abs(w.x1 - oAxis) < PERP_TOL) {
+        const wMin = Math.min(w.y1, w.y2), wMax = Math.max(w.y1, w.y2);
+        if (oMax > wMin + 0.005 && oMin < wMax - 0.005) {
+          o.x1 = o.x2 = w.x1;
+          if (oMin - wMin > 0.014) next.push({ ...w, y1: wMin, y2: oMin });
+          if (wMax - oMax > 0.014) next.push({ ...w, y1: oMax, y2: wMax });
+          continue;
+        }
+      }
+      next.push(w);
+    }
+    current = next;
+  }
+  return current;
 }
 
 const GEMINI_PROXY_URL = 'https://floorplan-gemini-proxy.adstylework.workers.dev';
@@ -1974,6 +2066,9 @@ STRICT ACCURACY RULES:
       kind: o.kind === 'door' ? 'door' : 'window'
     })).filter(o => Math.hypot(o.x2 - o.x1, o.y2 - o.y1) >= 0.014 && inBounds((o.x1 + o.x2) / 2, (o.y1 + o.y2) / 2)) : [];
 
+    // Carve solid walls cleanly where windows & doors overlap so openings actually cut through!
+    vectorWalls = carveWallsByOpenings(vectorWalls, aiOpenings);
+
     aiFurniture = withFurn ? (parsed.furniture || []).filter(f => Array.isArray(f.box) && f.box.length === 4).map(f => {
       const ymin = Math.max(0, Math.min(1, Number(f.box[0]) / 1000));
       const xmin = Math.max(0, Math.min(1, Number(f.box[1]) / 1000));
@@ -1987,10 +2082,14 @@ STRICT ACCURACY RULES:
       };
     }).filter(f => (f.box[2] - f.box[0]) > 0.015 && (f.box[3] - f.box[1]) > 0.015 && inBounds((f.box[1] + f.box[3]) / 2, (f.box[0] + f.box[2]) / 2)) : [];
 
+    // Hide the raw 2D floor plan image automatically and show clean CG wood flooring!
+    floorMode = 'wood';
+    btnToggleFloorTex.textContent = '🪵 地板：木紋';
+
     renderEditorCanvas();
     build3DFromCustomState();
     const ghostNote = snapped.rejectedGhosts > 0 ? `，已自動濾除 ${snapped.rejectedGhosts} 道誤判幽靈牆` : '';
-    setGeminiStatus(`✅ 精準辨識完成！${vectorWalls.length} 道牆體、${aiOpenings.length} 處門窗、${aiFurniture.length} 件家具（座標格線＋像素邊緣吸附${ghostNote}）。`);
+    setGeminiStatus(`✅ 精準辨識完成！${vectorWalls.length} 道牆體、${aiOpenings.length} 處門窗、${aiFurniture.length} 件家具（已對齊轉角、開鑿門窗並切換為純淨木地板${ghostNote}）。`);
   } catch (err) {
     console.error('Gemini API error:', err);
     setGeminiStatus(`❌ 辨識失敗：${err.message}`, true);
@@ -2166,8 +2265,8 @@ function buildAIFurniture3D(item, worldW, worldD, wallH) {
   const [ymin, xmin, ymax, xmax] = item.box;
   const cx = -worldW / 2 + ((xmin + xmax) / 2) * worldW;
   const cz = -worldD / 2 + ((ymin + ymax) / 2) * worldD;
-  const bw = Math.max(0.18, (xmax - xmin) * worldW);
-  const bd = Math.max(0.18, (ymax - ymin) * worldD);
+  const bw = Math.max(0.18, (xmax - xmin) * worldW * 0.96);
+  const bd = Math.max(0.18, (ymax - ymin) * worldD * 0.96);
 
   // Local group oriented so +Z is "facing" direction
   const g = new THREE.Group();
@@ -2207,17 +2306,20 @@ function buildAIFurniture3D(item, worldW, worldD, wallH) {
       break;
     }
     case 'dining_table': {
-      addCustomPart(g, new RoundedBoxGeometry(w, 0.06, d, 2, 0.015), matHoneyOak, 0, 0.72, 0);
-      const lx = w / 2 - 0.09, lz = d / 2 - 0.09;
+      const td = d * 0.56;
+      addCustomPart(g, new RoundedBoxGeometry(w * 0.96, 0.06, td, 2, 0.015), matHoneyOak, 0, 0.72, 0);
+      const lx = w * 0.48 - 0.08, lz = td / 2 - 0.07;
       [[-lx, -lz], [lx, -lz], [-lx, lz], [lx, lz]].forEach(([x, z]) => {
-        addCustomPart(g, new THREE.CylinderGeometry(0.028, 0.024, 0.70, 10), matHoneyOak, x, 0.35, z);
+        addCustomPart(g, new THREE.CylinderGeometry(0.026, 0.022, 0.70, 10), matHoneyOak, x, 0.35, z);
       });
       const count = Math.max(1, Math.min(3, Math.round(w / 0.58)));
+      const seatZ = Math.min(d * 0.34, td / 2 + 0.10);
+      const backZ = Math.min(d * 0.47, seatZ + 0.14);
       for (let i = 0; i < count; i++) {
-        const px = count === 1 ? 0 : -w * 0.32 + (i / (count - 1)) * w * 0.64;
+        const px = count === 1 ? 0 : -w * 0.30 + (i / (count - 1)) * w * 0.60;
         [-1, 1].forEach(side => {
-          addCustomPart(g, new RoundedBoxGeometry(0.36, 0.06, 0.34, 2, 0.02), matChairCream, px, 0.43, side * (d / 2 + 0.10));
-          addCustomPart(g, new RoundedBoxGeometry(0.36, 0.32, 0.05, 2, 0.02), matSageChair, px, 0.62, side * (d / 2 + 0.25));
+          addCustomPart(g, new RoundedBoxGeometry(0.34, 0.05, 0.28, 2, 0.02), matChairCream, px, 0.43, side * seatZ);
+          addCustomPart(g, new RoundedBoxGeometry(0.34, 0.30, 0.045, 2, 0.02), matSageChair, px, 0.60, side * backZ);
         });
       }
       break;
@@ -2313,9 +2415,26 @@ function build3DFromCustomState() {
   const worldW = 13.4;
   const worldD = worldW / aspect;
 
-  // 1. Base architectural plinth + floor surface
-  const baseSlab = new THREE.Mesh(new THREE.BoxGeometry(worldW + 0.16, 0.22, worldD + 0.16), matWallWhite);
-  baseSlab.position.set(0, -0.135, 0);
+  // 1. Base architectural plinth + floor surface (tightly fitted to detected walls when hiding raw 2D plan)
+  let slabW = worldW, slabD = worldD, slabCX = 0, slabCZ = 0;
+  if (floorMode !== 'plan' && vectorWalls.length > 0) {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    vectorWalls.forEach(w => {
+      const x1 = -worldW / 2 + w.x1 * worldW, z1 = -worldD / 2 + w.y1 * worldD;
+      const x2 = -worldW / 2 + w.x2 * worldW, z2 = -worldD / 2 + w.y2 * worldD;
+      minX = Math.min(minX, x1, x2); maxX = Math.max(maxX, x1, x2);
+      minZ = Math.min(minZ, z1, z2); maxZ = Math.max(maxZ, z1, z2);
+    });
+    if (isFinite(minX) && maxX - minX > 1.0 && maxZ - minZ > 1.0) {
+      slabW = (maxX - minX) + 0.24;
+      slabD = (maxZ - minZ) + 0.24;
+      slabCX = (minX + maxX) / 2;
+      slabCZ = (minZ + maxZ) / 2;
+    }
+  }
+
+  const baseSlab = new THREE.Mesh(new THREE.BoxGeometry(slabW + 0.14, 0.22, slabD + 0.14), matWallWhite);
+  baseSlab.position.set(slabCX, -0.135, slabCZ);
   baseSlab.castShadow = true;
   baseSlab.receiveShadow = true;
   customGroup.add(baseSlab);
@@ -2337,8 +2456,8 @@ function build3DFromCustomState() {
     floorMat._isCustomPlan = true;
   }
 
-  const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(worldW, 0.02, worldD), floorMat);
-  floorMesh.position.set(0, -0.01, 0);
+  const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(slabW, 0.02, slabD), floorMat);
+  floorMesh.position.set(slabCX, -0.01, slabCZ);
   floorMesh.receiveShadow = true;
   customGroup.add(floorMesh);
 
@@ -2370,7 +2489,7 @@ function build3DFromCustomState() {
     }
   }
 
-  // 3. Extrude razor-sharp AI / hand-drawn straight walls
+  // 3. Extrude razor-sharp AI / hand-drawn straight walls with sleek architectural proportions
   vectorWalls.forEach(w => {
     const wx1 = -worldW / 2 + w.x1 * worldW;
     const wz1 = -worldD / 2 + w.y1 * worldD;
@@ -2379,9 +2498,14 @@ function build3DFromCustomState() {
     const dx = wx2 - wx1, dz = wz2 - wz1;
     const len = Math.hypot(dx, dz);
     if (len < 0.03) return;
-    const thickW = Math.max(0.08, (w.thickPx / 420) * worldW);
+    let thickW;
+    if (w.kind === 'exterior') thickW = 0.22;
+    else if (w.kind === 'column') thickW = 0.30;
+    else if (w.kind === 'interior') thickW = 0.13;
+    else thickW = Math.max(0.10, Math.min(0.26, (w.thickPx / 480) * worldW));
     const h = w.kind === 'column' ? wallH + 0.06 : wallH;
-    const geo = new THREE.BoxGeometry(len + thickW * 0.70, h, thickW);
+    const overlap = w.kind === 'exterior' ? thickW * 0.92 : thickW * 0.50;
+    const geo = new THREE.BoxGeometry(len + overlap, h, thickW);
     const mesh = new THREE.Mesh(geo, matWallMats);
     mesh.position.set((wx1 + wx2) / 2, h / 2, (wz1 + wz2) / 2);
     mesh.rotation.y = -Math.atan2(dz, dx);
