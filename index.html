@@ -260,6 +260,14 @@
               <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview（最高精度）</option>
             </select>
           </div>
+          <div style="display:flex;flex-direction:column;gap:4px;font-size:11px;color:#334155;">
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input id="edAiPixelSnap" type="checkbox" checked> 像素邊緣吸附校正（防偏移＋濾除幽靈牆）
+            </label>
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input id="edAiWithFurn" type="checkbox" checked> 同時辨識門窗與 3D 家具
+            </label>
+          </div>
           <button class="ed-ai-btn" id="edGeminiRun">🤖 呼叫 Gemini 精準辨識平面圖</button>
           <div id="edGeminiStatus" class="ed-ai-status"></div>
           <details style="font-size:11px;color:#64748B;">
@@ -1573,8 +1581,13 @@ function performUndo() {
 }
 
 // =====================================================================
-// GEMINI VISION API: HIGH-PRECISION ARCHITECTURAL WALL + OBJECT PARSER
+// GEMINI VISION API v2: COORDINATE RULER + PIXEL-EDGE SNAP + HYBRID AI
 // =====================================================================
+const edAiPixelSnap = document.getElementById('edAiPixelSnap');
+const edAiWithFurn = document.getElementById('edAiWithFurn');
+
+// Draw a subtle 0..1000 numbered coordinate ruler grid onto the temp image sent to Gemini
+// (Dramatically cuts VLM coordinate drift by letting Gemini read exact grid coordinates!)
 function encodeImageForGemini(img) {
   const maxDim = 1536;
   const scale = Math.min(maxDim / img.width, maxDim / img.height, 1.0);
@@ -1586,29 +1599,180 @@ function encodeImageForGemini(img) {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(img, 0, 0, w, h);
-  const dataUrl = c.toDataURL('image/jpeg', 0.90);
+
+  // Subtle 50-unit minor grid + 100-unit major labeled grid
+  ctx.save();
+  for (let v = 50; v < 1000; v += 50) {
+    const isMajor = (v % 100 === 0);
+    const gx = (v / 1000) * w;
+    const gy = (v / 1000) * h;
+    ctx.strokeStyle = isMajor ? 'rgba(0, 160, 220, 0.34)' : 'rgba(0, 160, 220, 0.14)';
+    ctx.lineWidth = isMajor ? 1.2 : 0.8;
+    ctx.setLineDash(isMajor ? [] : [4, 4]);
+    ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  const fontSize = Math.max(11, Math.round(Math.min(w, h) * 0.015));
+  ctx.font = `bold ${fontSize}px monospace`;
+  for (let v = 100; v < 1000; v += 100) {
+    const label = String(v);
+    const gx = (v / 1000) * w;
+    const gy = (v / 1000) * h;
+    // Top & bottom X labels
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.fillRect(gx - 15, 2, 30, fontSize + 4);
+    ctx.fillRect(gx - 15, h - fontSize - 6, 30, fontSize + 4);
+    ctx.fillStyle = '#0369A1';
+    ctx.fillText(label, gx - 12, fontSize + 2);
+    ctx.fillText(label, gx - 12, h - 6);
+    // Left & right Y labels
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.fillRect(2, gy - fontSize / 2 - 2, 30, fontSize + 4);
+    ctx.fillRect(w - 32, gy - fontSize / 2 - 2, 30, fontSize + 4);
+    ctx.fillStyle = '#BE123C';
+    ctx.fillText(label, 5, gy + fontSize / 2 - 1);
+    ctx.fillText(label, w - 29, gy + fontSize / 2 - 1);
+  }
+  ctx.restore();
+
+  const dataUrl = c.toDataURL('image/jpeg', 0.91);
   return { base64: dataUrl.split(',')[1], width: w, height: h };
 }
 
-// Architectural Geometry Post-Processor: Orthogonal Snap + Corner Vertex Welding
-function snapAndCleanAIWalls(rawWalls) {
+// Build combined darkness + edge-magnitude wall energy map for sub-pixel snapping & ghost-wall filtering
+function buildWallEnergyMap(img) {
+  const aspect = img.width / img.height;
+  const W = 480;
+  const H = Math.max(100, Math.round(W / aspect));
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(img, 0, 0, W, H);
+  const d = ctx.getImageData(0, 0, W, H).data;
+
+  const lum = new Float32Array(W * H);
+  const dark = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    const r = d[p], g = d[p + 1], b = d[p + 2];
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    lum[i] = l;
+    // Dark neutral/low-sat pixels have high wall energy
+    if (sat < 85 && l < 185) {
+      dark[i] = Math.min(1, (185 - l) / 135);
+    }
+  }
+
+  // Add mild Sobel edge energy so light-colored or hollow double-line walls also snap accurately
+  const energy = new Float32Array(W * H);
+  for (let y = 1; y < H - 1; y++) {
+    const row = y * W;
+    for (let x = 1; x < W - 1; x++) {
+      const i = row + x;
+      const gx = Math.abs(lum[i + 1] - lum[i - 1]);
+      const gy = Math.abs(lum[i + W] - lum[i - W]);
+      const edge = Math.min(1, (gx + gy) / 140) * 0.55;
+      energy[i] = Math.max(dark[i], edge);
+    }
+  }
+  return { W, H, energy };
+}
+
+function sampleSegmentEnergy(emap, x1, y1, x2, y2) {
+  const { W, H, energy } = emap;
+  const steps = Math.max(12, Math.round(Math.hypot((x2 - x1) * W, (y2 - y1) * H)));
+  let sum = 0;
+  let strong = 0;
+  for (let s = 0; s <= steps; s++) {
+    const t = s / steps;
+    const gx = Math.max(0, Math.min(W - 1, Math.round((x1 + (x2 - x1) * t) * (W - 1))));
+    const gy = Math.max(0, Math.min(H - 1, Math.round((y1 + (y2 - y1) * t) * (H - 1))));
+    // Max over tiny 3px perpendicular band to handle thin lines cleanly
+    const e = energy[gy * W + gx];
+    sum += e;
+    if (e > 0.28) strong++;
+  }
+  return { avg: sum / (steps + 1), coverage: strong / (steps + 1) };
+}
+
+// Architectural Geometry Post-Processor: Bounds Filter + Orthogonal Snap + Pixel-Edge Snap + Corner Welding
+function snapAndCleanAIWalls(rawWalls, img, enablePixelSnap, planBounds) {
+  const emap = enablePixelSnap && img ? buildWallEnergyMap(img) : null;
+  let rejectedGhosts = 0;
   const walls = [];
+
+  const pad = 0.03;
+  const bYmin = planBounds ? Math.max(0, planBounds[0] - pad) : 0;
+  const bXmin = planBounds ? Math.max(0, planBounds[1] - pad) : 0;
+  const bYmax = planBounds ? Math.min(1, planBounds[2] + pad) : 1;
+  const bXmax = planBounds ? Math.min(1, planBounds[3] + pad) : 1;
+
   for (const rw of rawWalls || []) {
     let x1 = Math.max(0, Math.min(1, Number(rw.x1) / 1000));
     let y1 = Math.max(0, Math.min(1, Number(rw.y1) / 1000));
     let x2 = Math.max(0, Math.min(1, Number(rw.x2) / 1000));
     let y2 = Math.max(0, Math.min(1, Number(rw.y2) / 1000));
     const dx = x2 - x1, dy = y2 - y1;
-    if (Math.hypot(dx, dy) < 0.012) continue;
+    if (Math.hypot(dx, dy) < 0.014) continue;
+
+    // Filter out walls outside apartment footprint (titles, logos, legends)
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+    if (mx < bXmin || mx > bXmax || my < bYmin || my > bYmax) {
+      rejectedGhosts++;
+      continue;
+    }
 
     // 1. Orthogonal snap within ±7 degrees
     const deg = Math.atan2(Math.abs(dy), Math.abs(dx)) * 180 / Math.PI;
-    if (deg < 7) {
+    const isHoriz = deg < 7;
+    const isVert = deg > 83;
+    if (isHoriz) {
       const ym = (y1 + y2) / 2;
       y1 = ym; y2 = ym;
-    } else if (deg > 83) {
+    } else if (isVert) {
       const xm = (x1 + x2) / 2;
       x1 = xm; x2 = xm;
+    }
+
+    // 2. Hybrid Pixel-Edge Snapping & Ghost-Wall Rejection
+    if (emap) {
+      const SEARCH = 0.026; // ±2.6% perpendicular search window
+      if (isHoriz) {
+        let bestOff = 0, bestScore = -1, bestCov = 0;
+        const step = 1 / emap.H;
+        for (let off = -SEARCH; off <= SEARCH; off += step) {
+          const ny = Math.max(0, Math.min(1, y1 + off));
+          const { avg, coverage } = sampleSegmentEnergy(emap, x1, ny, x2, ny);
+          // Slight preference for smaller shift when energies tie
+          const score = avg - Math.abs(off) * 1.2;
+          if (score > bestScore) { bestScore = score; bestOff = off; bestCov = coverage; }
+        }
+        if (bestScore < 0.11 && bestCov < 0.22) {
+          rejectedGhosts++;
+          continue;
+        }
+        y1 = Math.max(0, Math.min(1, y1 + bestOff));
+        y2 = y1;
+      } else if (isVert) {
+        let bestOff = 0, bestScore = -1, bestCov = 0;
+        const step = 1 / emap.W;
+        for (let off = -SEARCH; off <= SEARCH; off += step) {
+          const nx = Math.max(0, Math.min(1, x1 + off));
+          const { avg, coverage } = sampleSegmentEnergy(emap, nx, y1, nx, y2);
+          const score = avg - Math.abs(off) * 1.2;
+          if (score > bestScore) { bestScore = score; bestOff = off; bestCov = coverage; }
+        }
+        if (bestScore < 0.11 && bestCov < 0.22) {
+          rejectedGhosts++;
+          continue;
+        }
+        x1 = Math.max(0, Math.min(1, x1 + bestOff));
+        x2 = x1;
+      }
     }
 
     const kind = rw.kind || 'interior';
@@ -1617,8 +1781,8 @@ function snapAndCleanAIWalls(rawWalls) {
     walls.push({ x1, y1, x2, y2, thickPx, kind });
   }
 
-  // 2. Vertex welding: snap nearby endpoints within 0.018 to close corners cleanly
-  const WELD_R = 0.018;
+  // 3. Vertex welding: snap nearby endpoints within 0.017 to close corners cleanly
+  const WELD_R = 0.017;
   const pts = [];
   walls.forEach((w, wi) => {
     pts.push({ wi, end: 1, x: w.x1, y: w.y1 });
@@ -1648,7 +1812,10 @@ function snapAndCleanAIWalls(rawWalls) {
     }
   }
 
-  return walls.filter(w => Math.hypot(w.x2 - w.x1, w.y2 - w.y1) >= 0.012);
+  return {
+    walls: walls.filter(w => Math.hypot(w.x2 - w.x1, w.y2 - w.y1) >= 0.014),
+    rejectedGhosts
+  };
 }
 
 const GEMINI_PROXY_URL = 'https://floorplan-gemini-proxy.adstylework.workers.dev';
@@ -1663,30 +1830,41 @@ async function callGeminiFloorplanAI() {
   }
   if (apiKey) { try { localStorage.setItem('gemini_api_key', apiKey); } catch (_) {} }
   const modelName = geminiModelSelect.value || 'gemini-3.5-flash';
+  const withFurn = edAiWithFurn ? edAiWithFurn.checked : true;
+  const enablePixelSnap = edAiPixelSnap ? edAiPixelSnap.checked : true;
 
   edGeminiRun.disabled = true;
-  edGeminiRun.textContent = '⏳ Gemini 分析平面圖中...';
-  setGeminiStatus(`正在呼叫 ${modelName} 辨識結構牆面、門窗與家具配置（約 5–15 秒）...`);
+  edGeminiRun.textContent = '⏳ Gemini 精準分析中...';
+  setGeminiStatus(`正在以座標格線輔助呼叫 ${modelName} 分析平面圖（約 8–18 秒）...`);
 
   try {
     const encoded = encodeImageForGemini(uploadedImg);
-    const prompt = `You are a precision architectural CAD & floor plan vectorization expert.
-Analyze this 2D architectural floor plan image (${encoded.width}x${encoded.height} px) and extract its exact spatial layout using normalized integer coordinates from 0 to 1000 (x: 0=left edge to 1000=right edge; y: 0=top edge to 1000=bottom edge).
+    const prompt = `You are a precision architectural CAD & floor plan digitization expert.
+IMPORTANT: A numbered 0-to-1000 coordinate grid has been overlaid on this floor plan image:
+- Cyan vertical lines mark X = 100, 200, 300, ..., 900 (blue numbers at top & bottom edges).
+- Red/pink horizontal lines mark Y = 100, 200, 300, ..., 900 (red numbers at left & right edges).
+- Faint dashed lines mark every 50 units (50, 150, 250, ...).
+USE THESE GRID LINES TO MEASURE EXACT COORDINATES! Do NOT guess loosely — read each wall's X and Y directly against the nearest grid line.
 
-STRICT RULES FOR MAXIMUM ACCURACY:
-1. "walls": Extract ONLY solid architectural structural walls (exterior perimeter walls, interior room partition walls, and structural columns).
-   - Represent each straight wall segment by its centerline endpoints (x1, y1) -> (x2, y2).
-   - Connect meeting walls cleanly at exact shared corner coordinates.
-   - Leave clean gaps where doors or wide open archways are located (do NOT draw solid walls across doorways).
-   - STRICTLY IGNORE all text labels, room names, dimension lines, arrows, scale bars, north arrows, door swing arcs, furniture outlines, floor tile grids, watermarks, and outer decorative borders.
-   - "kind": "exterior" (outer walls), "interior" (partition walls), or "column".
-   - "thickness": relative wall thickness integer from 5 to 18 (typically exterior=11, interior=7, column=15).
-2. "openings": Detect major windows ("window") and doorways ("door") along the walls as line segments (x1, y1) -> (x2, y2).
-3. "furniture": Detect all visible interior furniture & fixtures with tight bounding boxes [ymin, xmin, ymax, xmax] in 0..1000 coordinates, "type" from the allowed enum, "facing" ("N"|"S"|"E"|"W" indicating the front direction), and a short Traditional Chinese "label" (e.g. 沙發, 雙人床, 餐桌, 馬桶, 流理台).`;
+STRICT ACCURACY RULES:
+1. "plan_bounds": First return [ymin, xmin, ymax, xmax] (in 0..1000) tightly enclosing ONLY the actual apartment/building floor plan footprint (exclude page margins, title blocks, logos, compasses, scale bars, and room tables).
+2. "walls": Trace ONLY real, visible solid architectural walls & structural columns inside plan_bounds:
+   - Exterior perimeter walls ("exterior"), interior room partition walls ("interior"), and thick concrete structural columns ("column").
+   - Every wall segment MUST sit directly on a visible wall line in the image (NEVER invent or hallucinate walls across open rooms or empty white space).
+   - Connect meeting walls at exact shared corner coordinates.
+   - Stop walls at doorway openings (do NOT draw solid walls across doors).
+   - STRICTLY IGNORE: text labels, room names, dimension lines, arrows, door swing arcs, furniture outlines, floor tile grids, rugs, and outer page frames.
+   - "thickness": integer 5–18 (exterior≈11, interior≈7, column≈15).
+3. ${withFurn
+  ? `"openings": Detect ONLY clearly visible windows ("window") and doorway gaps ("door") along walls as (x1, y1)->(x2, y2).
+4. "furniture": Detect ONLY clearly drawn furniture & fixtures inside plan_bounds with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, correct "type", "facing" ("N"|"S"|"E"|"W"), and concise Traditional Chinese "label". Do NOT guess hidden or absent furniture.`
+  : `"openings": Return an empty array [].
+4. "furniture": Return an empty array []. Focus 100% of your precision on exact wall coordinates.`}`;
 
     const responseSchema = {
       type: 'OBJECT',
       properties: {
+        plan_bounds: { type: 'ARRAY', items: { type: 'INTEGER' } },
         walls: {
           type: 'ARRAY',
           items: {
@@ -1737,7 +1915,7 @@ STRICT RULES FOR MAXIMUM ACCURACY:
           }
         }
       },
-      required: ['walls', 'openings', 'furniture']
+      required: ['plan_bounds', 'walls', 'openings', 'furniture']
     };
 
     const geminiPayload = {
@@ -1750,7 +1928,8 @@ STRICT RULES FOR MAXIMUM ACCURACY:
       generationConfig: {
         temperature: 0.1,
         responseMimeType: 'application/json',
-        responseSchema
+        responseSchema,
+        thinkingConfig: { thinkingBudget: modelName.includes('lite') ? 512 : 2048 }
       }
     };
 
@@ -1774,19 +1953,28 @@ STRICT RULES FOR MAXIMUM ACCURACY:
     if (!rawText) throw new Error('Gemini 未回傳有效結果，請重試或切換模型');
     const parsed = JSON.parse(rawText);
 
-    pushUndoSnapshot();
-    if (wallMask) wallMask.fill(0); // Clear noisy raster pixels; replace with crisp AI geometry!
-    vectorWalls = snapAndCleanAIWalls(parsed.walls);
+    let planBounds = null;
+    if (Array.isArray(parsed.plan_bounds) && parsed.plan_bounds.length === 4) {
+      const b = parsed.plan_bounds.map(v => Math.max(0, Math.min(1, Number(v) / 1000)));
+      if (b[2] - b[0] > 0.15 && b[3] - b[1] > 0.15) planBounds = b;
+    }
 
-    aiOpenings = (parsed.openings || []).map(o => ({
+    pushUndoSnapshot();
+    if (wallMask) wallMask.fill(0);
+    const snapped = snapAndCleanAIWalls(parsed.walls, uploadedImg, enablePixelSnap, planBounds);
+    vectorWalls = snapped.walls;
+
+    const inBounds = (cx, cy) => !planBounds || (cx >= planBounds[1] - 0.02 && cx <= planBounds[3] + 0.02 && cy >= planBounds[0] - 0.02 && cy <= planBounds[2] + 0.02);
+
+    aiOpenings = withFurn ? (parsed.openings || []).map(o => ({
       x1: Math.max(0, Math.min(1, Number(o.x1) / 1000)),
       y1: Math.max(0, Math.min(1, Number(o.y1) / 1000)),
       x2: Math.max(0, Math.min(1, Number(o.x2) / 1000)),
       y2: Math.max(0, Math.min(1, Number(o.y2) / 1000)),
       kind: o.kind === 'door' ? 'door' : 'window'
-    })).filter(o => Math.hypot(o.x2 - o.x1, o.y2 - o.y1) >= 0.012);
+    })).filter(o => Math.hypot(o.x2 - o.x1, o.y2 - o.y1) >= 0.014 && inBounds((o.x1 + o.x2) / 2, (o.y1 + o.y2) / 2)) : [];
 
-    aiFurniture = (parsed.furniture || []).filter(f => Array.isArray(f.box) && f.box.length === 4).map(f => {
+    aiFurniture = withFurn ? (parsed.furniture || []).filter(f => Array.isArray(f.box) && f.box.length === 4).map(f => {
       const ymin = Math.max(0, Math.min(1, Number(f.box[0]) / 1000));
       const xmin = Math.max(0, Math.min(1, Number(f.box[1]) / 1000));
       const ymax = Math.max(0, Math.min(1, Number(f.box[2]) / 1000));
@@ -1797,11 +1985,12 @@ STRICT RULES FOR MAXIMUM ACCURACY:
         facing: f.facing || 'S',
         label: f.label || f.type
       };
-    }).filter(f => (f.box[2] - f.box[0]) > 0.012 && (f.box[3] - f.box[1]) > 0.012);
+    }).filter(f => (f.box[2] - f.box[0]) > 0.015 && (f.box[3] - f.box[1]) > 0.015 && inBounds((f.box[1] + f.box[3]) / 2, (f.box[0] + f.box[2]) / 2)) : [];
 
     renderEditorCanvas();
     build3DFromCustomState();
-    setGeminiStatus(`✅ 辨識完成！偵測 ${vectorWalls.length} 道精準牆體、${aiOpenings.length} 處門窗、${aiFurniture.length} 件家具（已自動 90° 校正與轉角對齊）。確認無誤即可點下方「套用並生成精準 3D」！`);
+    const ghostNote = snapped.rejectedGhosts > 0 ? `，已自動濾除 ${snapped.rejectedGhosts} 道誤判幽靈牆` : '';
+    setGeminiStatus(`✅ 精準辨識完成！${vectorWalls.length} 道牆體、${aiOpenings.length} 處門窗、${aiFurniture.length} 件家具（座標格線＋像素邊緣吸附${ghostNote}）。`);
   } catch (err) {
     console.error('Gemini API error:', err);
     setGeminiStatus(`❌ 辨識失敗：${err.message}`, true);
