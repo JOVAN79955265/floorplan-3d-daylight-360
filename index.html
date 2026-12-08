@@ -1667,16 +1667,22 @@ function buildWallEnergyMap(img) {
     }
   }
 
-  // Add mild Sobel edge energy so light-colored or hollow double-line walls also snap accurately
+  // Smooth darkness with a 3x3 box filter so thick walls peak at their EXACT centerline (not inner/outer edges!)
   const energy = new Float32Array(W * H);
   for (let y = 1; y < H - 1; y++) {
     const row = y * W;
     for (let x = 1; x < W - 1; x++) {
       const i = row + x;
+      const avgDark = (
+        dark[i - W - 1] + dark[i - W] + dark[i - W + 1] +
+        dark[i - 1]     + dark[i] * 2 + dark[i + 1] +
+        dark[i + W - 1] + dark[i + W] + dark[i + W + 1]
+      ) / 10;
+      // Keep mild edge fallback only where darkness is zero (very light walls)
       const gx = Math.abs(lum[i + 1] - lum[i - 1]);
       const gy = Math.abs(lum[i + W] - lum[i - W]);
-      const edge = Math.min(1, (gx + gy) / 140) * 0.55;
-      energy[i] = Math.max(dark[i], edge);
+      const edge = Math.min(1, (gx + gy) / 160) * 0.25;
+      energy[i] = Math.max(avgDark, edge);
     }
   }
   return { W, H, energy };
@@ -1948,7 +1954,7 @@ STRICT ACCURACY RULES:
    - STRICTLY IGNORE: text labels, room names, dimension lines, arrows, door swing arcs, furniture outlines, floor tile grids, rugs, and outer page frames.
    - "thickness": integer 5–18 (exterior≈11, interior≈7, column≈15).
 3. ${withFurn
-  ? `"openings": Detect ONLY clearly visible windows ("window") and doorway gaps ("door") along walls as (x1, y1)->(x2, y2).
+  ? `"openings": Detect ONLY clearly visible windows ("window") and doorway threshold gaps ("door") directly ALONG the wall line as (x1, y1)->(x2, y2). CRITICAL FOR DOORS: trace the doorway gap BETWEEN the two wall ends along the wall axis — NEVER trace the perpendicular open door leaf sticking into the room!
 4. "furniture": Detect ONLY clearly drawn furniture & fixtures inside plan_bounds with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, correct "type", "facing" ("N"|"S"|"E"|"W"), and concise Traditional Chinese "label". Do NOT guess hidden or absent furniture.`
   : `"openings": Return an empty array [].
 4. "furniture": Return an empty array []. Focus 100% of your precision on exact wall coordinates.`}`;
@@ -2612,13 +2618,16 @@ function renderEditorCanvas() {
     edCtx.restore();
   });
 
-  // 3. Crisp AI / hand-drawn vector walls in emerald green
+  // 3. Crisp AI / hand-drawn vector walls in emerald green (sleek true-proportion preview)
   vectorWalls.forEach(w => {
-    const pxW = Math.max(3, (w.thickPx / 420) * W);
+    const pxW = w.kind === 'exterior' ? Math.max(5, W * 0.015)
+              : w.kind === 'column' ? Math.max(7, W * 0.020)
+              : w.kind === 'interior' ? Math.max(3.5, W * 0.009)
+              : Math.max(3, (w.thickPx / 480) * W);
     edCtx.save();
-    edCtx.strokeStyle = 'rgba(26, 158, 108, 0.90)';
+    edCtx.strokeStyle = 'rgba(26, 158, 108, 0.85)';
     edCtx.lineWidth = pxW;
-    edCtx.lineCap = 'square';
+    edCtx.lineCap = 'butt';
     edCtx.beginPath();
     edCtx.moveTo(w.x1 * W, w.y1 * H);
     edCtx.lineTo(w.x2 * W, w.y2 * H);
