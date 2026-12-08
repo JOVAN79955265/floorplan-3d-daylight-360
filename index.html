@@ -2323,6 +2323,61 @@ STRICT ACCURACY RULES:
         return false;
       };
       aiOpenings = aiOpenings.filter(o => nearWall(o.x1, o.y1) && nearWall(o.x2, o.y2));
+
+      // Snap every window & sliding door cleanly onto exact 0°/90° wall-stub centerline or drawn window frame pixels!
+      const frameMap = buildWallEnergyMap(uploadedImg);
+      aiOpenings = aiOpenings.map(o => {
+        let { x1, y1, x2, y2, kind } = o;
+        const dx = Math.abs(x2 - x1), dy = Math.abs(y2 - y1);
+        const isVert = dy >= dx;
+        if (isVert) {
+          let x = (x1 + x2) / 2;
+          const yTop = Math.min(y1, y2), yBot = Math.max(y1, y2);
+          // 1. Check for vertical wall stub right above yTop or below yBot in wallMask
+          const findStubX = (ny) => {
+            const gy = Math.max(0, Math.min(customGH - 1, Math.round(ny * customGH)));
+            const gx0 = Math.max(0, Math.round((x - 0.032) * customGW));
+            const gx1 = Math.min(customGW - 1, Math.round((x + 0.032) * customGW));
+            let sum = 0, cnt = 0;
+            for (let gx = gx0; gx <= gx1; gx++) {
+              if (wallMask[gy * customGW + gx]) { sum += gx; cnt++; }
+            }
+            return (cnt >= 3 && cnt <= 24) ? (sum / cnt) / customGW : null;
+          };
+          const stubTop = findStubX(yTop - 0.012);
+          const stubBot = findStubX(yBot + 0.012);
+          if (stubTop !== null && stubBot !== null && Math.abs(stubTop - stubBot) < 0.02) {
+            x = (stubTop + stubBot) / 2;
+          } else {
+            // 2. Otherwise snap to strongest drawn vertical window-frame line within ±2.8%
+            let bestX = x, bestScore = -1;
+            const step = 1 / frameMap.W;
+            for (let off = -0.028; off <= 0.028; off += step) {
+              const nx = Math.max(0, Math.min(1, x + off));
+              const { avg } = sampleSegmentEnergy(frameMap, nx, yTop, nx, yBot);
+              const score = avg - Math.abs(off) * 0.8;
+              if (score > bestScore) { bestScore = score; bestX = nx; }
+            }
+            if (bestScore > 0.06) x = bestX;
+          }
+          x1 = x2 = x;
+        } else {
+          let y = (y1 + y2) / 2;
+          const xL = Math.min(x1, x2), xR = Math.max(x1, x2);
+          let bestY = y, bestScore = -1;
+          const step = 1 / frameMap.H;
+          for (let off = -0.028; off <= 0.028; off += step) {
+            const ny = Math.max(0, Math.min(1, y + off));
+            const { avg } = sampleSegmentEnergy(frameMap, xL, ny, xR, ny);
+            const score = avg - Math.abs(off) * 0.8;
+            if (score > bestScore) { bestScore = score; bestY = ny; }
+          }
+          if (bestScore > 0.06) y = bestY;
+          y1 = y2 = y;
+        }
+        return { x1, y1, x2, y2, kind };
+      });
+
       wallSummary = '精準黑塊牆面（100% 貼合原圖）';
     } else {
       if (wallMask) wallMask.fill(0);
