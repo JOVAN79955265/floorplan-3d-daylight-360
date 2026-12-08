@@ -1605,11 +1605,11 @@ if (edAiWallMode) {
   });
 }
 
-// 100% Pixel-Exact Black-Block Wall Extractor (560px high-res grid: preserves thin interior black walls + protruding columns!)
+// 100% Pixel-Exact Black-Block Wall Extractor (600px + 2x2 solid-block filter: preserves ALL 2px+ thin interior black walls while erasing 1px strokes!)
 function extractExactBlackWalls(img, thresh, planBounds) {
   const aspect = img.width / img.height;
-  const GW = 560;
-  const GH = Math.max(120, Math.round(GW / aspect));
+  const GW = 600;
+  const GH = Math.max(140, Math.round(GW / aspect));
   customGW = GW;
   customGH = GH;
 
@@ -1621,13 +1621,13 @@ function extractExactBlackWalls(img, thresh, planBounds) {
   octx.drawImage(img, 0, 0, GW, GH);
   const data = octx.getImageData(0, 0, GW, GH).data;
 
-  const pad = 0.038; // generous padding so protruding corner columns are never clipped
+  const pad = 0.12; // generous padding so protruding structural columns are NEVER clipped
   const gxMin = planBounds ? Math.max(0, Math.floor((planBounds[1] - pad) * GW)) : 0;
   const gxMax = planBounds ? Math.min(GW - 1, Math.ceil((planBounds[3] + pad) * GW)) : GW - 1;
   const gyMin = planBounds ? Math.max(0, Math.floor((planBounds[0] - pad) * GH)) : 0;
   const gyMax = planBounds ? Math.min(GH - 1, Math.ceil((planBounds[2] + pad) * GH)) : GH - 1;
 
-  let cur = new Uint8Array(GW * GH);
+  const raw = new Uint8Array(GW * GH);
   for (let y = gyMin; y <= gyMax; y++) {
     for (let x = gxMin; x <= gxMax; x++) {
       const idx = (y * GW + x) * 4;
@@ -1635,17 +1635,28 @@ function extractExactBlackWalls(img, thresh, planBounds) {
       if (a < 128) continue;
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       const sat = Math.max(r, g, b) - Math.min(r, g, b);
-      // True solid black/charcoal structural walls & interior partitions
-      if (lum < thresh && sat < 45) cur[y * GW + x] = 1;
+      // True solid black/charcoal structural walls & thin interior partitions
+      if (lum < thresh && sat < 45) raw[y * GW + x] = 1;
     }
   }
 
-  // 1-pass morphological opening at 560px: strips 1-2px door arcs/furniture strokes/text while keeping ALL thin interior black walls!
-  cur = morphPass(cur, GW, GH, false);
-  cur = morphPass(cur, GW, GH, true);
+  // 2x2 solid-block opening: keeps every 2px+ solid black wall (fridge/bathroom/interior partitions)
+  // while cleanly erasing all 1px thin strokes (door arcs, furniture outlines, arrows, text)!
+  const cur = new Uint8Array(GW * GH);
+  for (let y = 0; y < GH - 1; y++) {
+    const r0 = y * GW, r1 = r0 + GW;
+    for (let x = 0; x < GW - 1; x++) {
+      if (raw[r0 + x] && raw[r0 + x + 1] && raw[r1 + x] && raw[r1 + x + 1]) {
+        cur[r0 + x] = 1;
+        cur[r0 + x + 1] = 1;
+        cur[r1 + x] = 1;
+        cur[r1 + x + 1] = 1;
+      }
+    }
+  }
 
-  // Connected-component min-area filter: removes tiny stray specks
-  const minArea = 42;
+  // Connected-component min-area filter: drops tiny isolated dark specks
+  const minArea = 38;
   const visited = new Uint8Array(GW * GH);
   const queue = new Int32Array(GW * GH);
   const comp = [];
@@ -2200,6 +2211,20 @@ STRICT ACCURACY RULES:
       vectorWalls = [];
       const bThresh = edBlackThresh ? Number(edBlackThresh.value) : 105;
       wallMask = extractExactBlackWalls(uploadedImg, bThresh, planBounds);
+      // Reject floating hallucinated windows whose endpoints don't touch any wall in wallMask!
+      const nearWall = (nx, ny) => {
+        const cx = Math.round(nx * customGW), cy = Math.round(ny * customGH);
+        const rx = Math.round(customGW * 0.032), ry = Math.round(customGH * 0.032);
+        for (let dy = -ry; dy <= ry; dy += 2) {
+          const yy = cy + dy; if (yy < 0 || yy >= customGH) continue;
+          for (let dx = -rx; dx <= rx; dx += 2) {
+            const xx = cx + dx; if (xx < 0 || xx >= customGW) continue;
+            if (wallMask[yy * customGW + xx]) return true;
+          }
+        }
+        return false;
+      };
+      aiOpenings = aiOpenings.filter(o => nearWall(o.x1, o.y1) && nearWall(o.x2, o.y2));
       wallSummary = '精準黑塊牆面（100% 貼合原圖）';
     } else {
       if (wallMask) wallMask.fill(0);
