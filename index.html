@@ -2128,17 +2128,17 @@ USE THESE GRID LINES TO MEASURE EXACT COORDINATES!
 
 STRICT ACCURACY RULES:
 1. "plan_bounds": Return [ymin, xmin, ymax, xmax] (in 0..1000) tightly enclosing ONLY the actual apartment floor plan footprint (exclude page margins, title blocks, logos, arrows, and legends).
-2. "rooms": Cover the ENTIRE interior & balcony floor area of the apartment using tight rectangular room zones [ymin, xmin, ymax, xmax] (touching edge-to-edge along wall centerlines so there are NO gaps in the floor!):
-   - "floor": "wood" for living room, dining room, hallway, entryway, bedrooms; "tile" for bathroom & kitchen wet zone; "balcony" for exterior balconies.
-   - "name": short Traditional Chinese room name (e.g. 客廳, 餐廳, 主臥, 次臥, 衛浴, 玄關, 陽台).
+2. "rooms": Cover the ENTIRE interior & balcony floor area of the apartment (including every doorway threshold and kitchen passage) using tight rectangular room zones [ymin, xmin, ymax, xmax] touching edge-to-edge along wall centerlines so there are ZERO gaps in the floor!
+   - "floor": Judge from the ACTUAL floor pattern drawn in the image! Use "wood" wherever wood planks are drawn (INCLUDING open kitchens if wood planks continue into the kitchen!), use "tile" ONLY where square ceramic bathroom/wet-room tiles are drawn, and use "balcony" for exterior balconies.
+   - "name": short Traditional Chinese room name (e.g. 客廳, 餐廳, 廚房, 主臥, 次臥, 衛浴, 玄關, 陽台).
 3. ${wallMode === 'black_exact'
   ? `"walls": Return an empty array [] (structural black walls are extracted directly at pixel precision from the image).`
   : `"walls": Trace ONLY real, visible solid black/dark architectural walls & columns inside plan_bounds as (x1,y1)->(x2,y2). NEVER invent walls where no wall exists.`}
 4. ${withFurn
   ? `"openings": Detect ONLY clearly visible exterior windows or glass sliding balcony doors ("window") as (x1, y1)->(x2, y2) along exterior walls/balconies. Do NOT trace open door leaves.
-5. "furniture": Detect ONLY clearly drawn furniture & fixtures inside plan_bounds with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, correct "type", concise Traditional Chinese "label", and EXACT "facing" ("N"=up/top, "S"=down/bottom, "E"=right, "W"=left):
+5. "furniture": Detect ALL clearly drawn furniture & fixtures inside plan_bounds — INCLUDING small low cabinets, sideboards next to TV consoles, entryway shoe cabinets, and bedside nightstands (use type="cabinet") — with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, concise Traditional Chinese "label", and EXACT "facing" ("N"=up/top, "S"=down/bottom, "E"=right, "W"=left):
    - For "bed": "facing" MUST point from HEADBOARD/PILLOWS toward FOOT of bed (e.g. if pillows are at the TOP wall, facing="S"; if pillows are at the LEFT wall, facing="E").
-   - For "sofa", "tv_console", "toilet", "vanity", "wardrobe", "fridge", "desk": "facing" points from BACK (wall side) toward FRONT (open room).`
+   - For "sofa", "tv_console", "cabinet", "toilet", "vanity", "wardrobe", "fridge", "desk": "facing" points from BACK (wall side) toward FRONT (open room).`
   : `"openings": Return [].
 5. "furniture": Return [].`}`;
 
@@ -2196,8 +2196,8 @@ STRICT ACCURACY RULES:
                 type: 'STRING',
                 enum: [
                   'sofa', 'bed', 'dining_table', 'coffee_table', 'tv_console',
-                  'wardrobe', 'kitchen_counter', 'fridge', 'toilet', 'vanity',
-                  'shower', 'bathtub', 'desk', 'washer', 'plant'
+                  'cabinet', 'wardrobe', 'kitchen_counter', 'fridge', 'toilet',
+                  'vanity', 'shower', 'bathtub', 'desk', 'washer', 'plant'
                 ]
               },
               box: { type: 'ARRAY', items: { type: 'INTEGER' } },
@@ -2587,7 +2587,7 @@ let aiBedIdx = 0;
 function resolveAccurateFacing(item) {
   let facing = item.facing || 'S';
   if (!wallMask) return facing;
-  const wallBackedTypes = new Set(['bed', 'sofa', 'tv_console', 'toilet', 'vanity', 'desk']);
+  const wallBackedTypes = new Set(['bed', 'sofa', 'tv_console', 'cabinet', 'toilet', 'vanity', 'desk']);
   if (!wallBackedTypes.has(item.type)) return facing;
 
   const [ymin, xmin, ymax, xmax] = item.box;
@@ -2785,6 +2785,24 @@ function buildAIFurniture3D(item, worldW, worldD, wallH) {
         addCustomPart(g, new THREE.DodecahedronGeometry(0.075, 1), matVaseLeaf, -w * 0.39, 0.65, 0);
         addCustomPart(g, new THREE.BoxGeometry(0.18, 0.03, 0.13), matThrowWarm, w * 0.38, 0.465, 0);
       }
+      break;
+    }
+    case 'cabinet': {
+      // Low sideboard / entryway shoe cabinet / bedside nightstand with 4 legs + drawer grooves + ceramic vase decor
+      const h = (w < 0.72 && d < 0.72) ? 0.50 : 0.68;
+      const lx = w / 2 - 0.06, lz = d / 2 - 0.06;
+      [[-lx, -lz], [lx, -lz], [-lx, lz], [lx, lz]].forEach(([x, z]) => {
+        addCustomPart(g, new THREE.CylinderGeometry(0.015, 0.012, 0.10, 8), matDarkMetal, x, 0.05, z);
+      });
+      addCustomPart(g, new RoundedBoxGeometry(w, h - 0.10, d, 2, 0.02), matHoneyOak, 0, 0.10 + (h - 0.10) / 2, 0);
+      // Horizontal drawer seam & subtle handle on front (+d/2)
+      addCustomPart(g, new THREE.BoxGeometry(w * 0.90, 0.008, 0.01), matDarkMetal, 0, 0.10 + (h - 0.10) * 0.52, d / 2 + 0.004, false);
+      addCustomPart(g, new THREE.BoxGeometry(Math.min(0.14, w * 0.28), 0.014, 0.018), matChrome, 0, 0.10 + (h - 0.10) * 0.74, d / 2 + 0.012, false);
+      // Decorative ceramic vase + green foliage on top
+      addCustomPart(g, new THREE.CylinderGeometry(0.04, 0.032, 0.12, 12), matCeramic, 0, h + 0.06, 0);
+      const matCabLeaf = new THREE.MeshStandardMaterial({ color: 0x568259, roughness: 0.74 });
+      matCabLeaf._isCustomPlan = true;
+      addCustomPart(g, new THREE.DodecahedronGeometry(0.065, 1), matCabLeaf, 0, h + 0.15, 0);
       break;
     }
     case 'wardrobe': {
