@@ -198,7 +198,7 @@
   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
     <div class="pill"><span class="dot" id="statusDot"></span><span id="statusText">3D 立體家配圖｜CG 建築渲染級</span></div>
     <button class="upload-btn" id="btnUpload">📤 上傳平面圖轉 3D（支援 Gemini AI）</button>
-    <input type="file" id="planFileInput" accept="image/*" style="display:none;">
+    <input type="file" id="planFileInput" accept="image/*,.svg" style="display:none;">
   </div>
   <div class="controls-row">
     <div class="pill" title="切換牆壁配色">
@@ -3330,10 +3330,40 @@ btnToggleFloorTex.onclick = () => {
 };
 
 btnUpload.onclick = () => planFileInput.click();
-planFileInput.onchange = (e) => {
+planFileInput.onchange = async (e) => {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
-  const url = URL.createObjectURL(file);
+
+  const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name);
+  let url;
+  if (isSvg) {
+    // Normalize SVG viewBox to crisp 2000px resolution so SVGs without explicit width/height never render blurry or 300x150
+    let svgText = await file.text();
+    const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+    const svgEl = doc.documentElement;
+    if (svgEl && svgEl.tagName.toLowerCase() === 'svg') {
+      let vbW = 1600, vbH = 1200;
+      const vb = svgEl.getAttribute('viewBox');
+      if (vb) {
+        const parts = vb.trim().split(/[\s,]+/).map(Number);
+        if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) { vbW = parts[2]; vbH = parts[3]; }
+      } else {
+        const pw = parseFloat(svgEl.getAttribute('width')), ph = parseFloat(svgEl.getAttribute('height'));
+        if (pw > 0 && ph > 0) {
+          vbW = pw; vbH = ph;
+          svgEl.setAttribute('viewBox', `0 0 ${pw} ${ph}`);
+        }
+      }
+      const scale = 2000 / Math.max(vbW, vbH);
+      svgEl.setAttribute('width', String(Math.round(vbW * scale)));
+      svgEl.setAttribute('height', String(Math.round(vbH * scale)));
+      svgText = new XMLSerializer().serializeToString(svgEl);
+    }
+    url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }));
+  } else {
+    url = URL.createObjectURL(file);
+  }
+
   const img = new Image();
   img.onload = () => {
     uploadedImg = img;
