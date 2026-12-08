@@ -250,7 +250,9 @@
       <div class="ed-sidebar">
         <div class="ed-ai-card">
           <div class="ed-sec-title" style="color:#1D4ED8;">✨ Gemini AI 高精準辨識（牆面＋門窗＋家具）</div>
-          <input id="geminiKeyInput" class="ed-input" type="password" placeholder="貼上 Gemini API Key（僅存於本機瀏覽器）" autocomplete="off">
+          <div style="font-size:11px;color:#166534;background:#DCFCE7;border:1px solid #BBF7D0;border-radius:7px;padding:5px 8px;font-weight:700;">
+            ✅ 雲端 AI 代理已連線（免填 API Key）
+          </div>
           <div class="ed-row">
             <select id="geminiModelSelect" class="ed-select">
               <option value="gemini-2.5-flash" selected>gemini-2.5-flash（快速＋高準度）</option>
@@ -260,6 +262,10 @@
           </div>
           <button class="ed-ai-btn" id="edGeminiRun">🤖 呼叫 Gemini 精準辨識平面圖</button>
           <div id="edGeminiStatus" class="ed-ai-status"></div>
+          <details style="font-size:11px;color:#64748B;">
+            <summary style="cursor:pointer;user-select:none;">進階：改用自訂 API Key（選填）</summary>
+            <input id="geminiKeyInput" class="ed-input" style="margin-top:6px;" type="password" placeholder="留空即使用預設雲端代理" autocomplete="off">
+          </details>
         </div>
 
         <div class="ed-section">
@@ -1643,15 +1649,17 @@ function snapAndCleanAIWalls(rawWalls) {
   return walls.filter(w => Math.hypot(w.x2 - w.x1, w.y2 - w.y1) >= 0.012);
 }
 
+const GEMINI_PROXY_URL = 'https://floorplan-gemini-proxy.adstylework.workers.dev';
+
 async function callGeminiFloorplanAI() {
   if (!uploadedImg) return;
   const apiKey = geminiKeyInput.value.trim();
-  if (!apiKey) {
+  if (!apiKey && !GEMINI_PROXY_URL) {
     setGeminiStatus('請先貼上你的 Gemini API Key（可至 Google AI Studio 免費取得）', true);
     geminiKeyInput.focus();
     return;
   }
-  try { localStorage.setItem('gemini_api_key', apiKey); } catch (_) {}
+  if (apiKey) { try { localStorage.setItem('gemini_api_key', apiKey); } catch (_) {} }
   const modelName = geminiModelSelect.value || 'gemini-2.5-flash';
 
   edGeminiRun.disabled = true;
@@ -1730,23 +1738,28 @@ STRICT RULES FOR MAXIMUM ACCURACY:
       required: ['walls', 'openings', 'furniture']
     };
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const geminiPayload = {
+      contents: [{
+        parts: [
+          { text: prompt },
+          { inline_data: { mime_type: 'image/jpeg', data: encoded.base64 } }
+        ]
+      }],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        responseSchema
+      }
+    };
+
+    const useProxy = !apiKey && Boolean(GEMINI_PROXY_URL);
+    const url = useProxy
+      ? GEMINI_PROXY_URL
+      : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{
-          parts: [
-            { text: prompt },
-            { inline_data: { mime_type: 'image/jpeg', data: encoded.base64 } }
-          ]
-        }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          responseSchema
-        }
-      })
+      body: JSON.stringify(useProxy ? { model: modelName, payload: geminiPayload } : geminiPayload)
     });
 
     const json = await res.json();
