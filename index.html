@@ -2454,6 +2454,86 @@ function mergeMaskToRects(mask, GW, GH) {
   return rects;
 }
 
+// CAD-grade edge quantization & 2-way rectangle merging:
+// Snaps 1-2px stair-stepped raster edges onto dominant wall axes and merges touching blocks into razor-straight monolithic walls!
+function vectorizeMaskToCleanBoxes(mask, GW, GH) {
+  const rawRects = mergeMaskToRects(mask, GW, GH);
+  if (rawRects.length === 0) return rawRects;
+
+  // 1. Accumulate edge-length weights for every X and Y coordinate
+  const xWeight = new Map();
+  const yWeight = new Map();
+  for (const r of rawRects) {
+    const rw = r.x2 - r.x1, rh = r.y2 - r.y1;
+    xWeight.set(r.x1, (xWeight.get(r.x1) || 0) + rh);
+    xWeight.set(r.x2, (xWeight.get(r.x2) || 0) + rh);
+    yWeight.set(r.y1, (yWeight.get(r.y1) || 0) + rw);
+    yWeight.set(r.y2, (yWeight.get(r.y2) || 0) + rw);
+  }
+
+  // 2. Build dominant axis snap maps (snap any edge within ±2px to the strongest nearby wall axis)
+  function buildSnapMap(weightMap, tol) {
+    const sorted = Array.from(weightMap.entries()).sort((a, b) => b[1] - a[1]);
+    const anchors = [];
+    const snap = new Map();
+    for (const [coord] of sorted) {
+      let matched = null;
+      for (const a of anchors) {
+        if (Math.abs(coord - a) <= tol) { matched = a; break; }
+      }
+      if (matched !== null) {
+        snap.set(coord, matched);
+      } else {
+        anchors.push(coord);
+        snap.set(coord, coord);
+      }
+    }
+    return snap;
+  }
+
+  const snapX = buildSnapMap(xWeight, 2);
+  const snapY = buildSnapMap(yWeight, 2);
+
+  // 3. Apply quantized coordinates and drop degenerate slivers
+  let rects = [];
+  for (const r of rawRects) {
+    const x1 = snapX.get(r.x1) ?? r.x1;
+    const x2 = snapX.get(r.x2) ?? r.x2;
+    const y1 = snapY.get(r.y1) ?? r.y1;
+    const y2 = snapY.get(r.y2) ?? r.y2;
+    if (x2 > x1 && y2 > y1) rects.push({ x1, x2, y1, y2 });
+  }
+
+  // 4. Two-way iterative merge: collapse vertically & horizontally touching rects with identical spans into monolithic CAD wall boxes
+  for (let pass = 0; pass < 3; pass++) {
+    // Vertical merge (same x1, x2)
+    rects.sort((a, b) => a.x1 - b.x1 || a.x2 - b.x2 || a.y1 - b.y1);
+    const vMerged = [];
+    for (const r of rects) {
+      const prev = vMerged[vMerged.length - 1];
+      if (prev && prev.x1 === r.x1 && prev.x2 === r.x2 && r.y1 <= prev.y2) {
+        prev.y2 = Math.max(prev.y2, r.y2);
+      } else {
+        vMerged.push({ ...r });
+      }
+    }
+    // Horizontal merge (same y1, y2)
+    vMerged.sort((a, b) => a.y1 - b.y1 || a.y2 - b.y2 || a.x1 - b.x1);
+    const hMerged = [];
+    for (const r of vMerged) {
+      const prev = hMerged[hMerged.length - 1];
+      if (prev && prev.y1 === r.y1 && prev.y2 === r.y2 && r.x1 <= prev.x2) {
+        prev.x2 = Math.max(prev.x2, r.x2);
+      } else {
+        hMerged.push({ ...r });
+      }
+    }
+    rects = hMerged;
+  }
+
+  return rects;
+}
+
 // =====================================================================
 // PROCEDURAL CG-QUALITY 3D OPENINGS & FURNITURE BUILDERS
 // =====================================================================
@@ -2743,7 +2823,7 @@ function build3DFromCustomState() {
   // 2. Extrude 2D-merged offline mask walls (if any)
   let maskRectCount = 0;
   if (wallMask) {
-    const rects = mergeMaskToRects(wallMask, customGW, customGH);
+    const rects = vectorizeMaskToCleanBoxes(wallMask, customGW, customGH);
     maskRectCount = rects.length;
     if (rects.length > 0) {
       const cellW = worldW / customGW;
