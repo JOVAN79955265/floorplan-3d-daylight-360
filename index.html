@@ -2324,7 +2324,7 @@ STRICT ACCURACY RULES:
       };
       aiOpenings = aiOpenings.filter(o => nearWall(o.x1, o.y1) && nearWall(o.x2, o.y2));
 
-      // Snap every window & sliding door cleanly onto exact 0°/90° wall-stub centerline or drawn window frame pixels!
+      // Snap every window & sliding door onto exact 0°/90° wall-stub centerline AND trim endpoints cleanly to exact inner wall faces!
       const frameMap = buildWallEnergyMap(uploadedImg);
       aiOpenings = aiOpenings.map(o => {
         let { x1, y1, x2, y2, kind } = o;
@@ -2332,24 +2332,26 @@ STRICT ACCURACY RULES:
         const isVert = dy >= dx;
         if (isVert) {
           let x = (x1 + x2) / 2;
-          const yTop = Math.min(y1, y2), yBot = Math.max(y1, y2);
-          // 1. Check for vertical wall stub right above yTop or below yBot in wallMask
+          let yTop = Math.min(y1, y2), yBot = Math.max(y1, y2);
           const findStubX = (ny) => {
             const gy = Math.max(0, Math.min(customGH - 1, Math.round(ny * customGH)));
-            const gx0 = Math.max(0, Math.round((x - 0.032) * customGW));
-            const gx1 = Math.min(customGW - 1, Math.round((x + 0.032) * customGW));
+            const gx0 = Math.max(0, Math.round((x - 0.035) * customGW));
+            const gx1 = Math.min(customGW - 1, Math.round((x + 0.035) * customGW));
             let sum = 0, cnt = 0;
             for (let gx = gx0; gx <= gx1; gx++) {
               if (wallMask[gy * customGW + gx]) { sum += gx; cnt++; }
             }
-            return (cnt >= 3 && cnt <= 24) ? (sum / cnt) / customGW : null;
+            return (cnt >= 3 && cnt <= 28) ? (sum / cnt) / customGW : null;
           };
-          const stubTop = findStubX(yTop - 0.012);
-          const stubBot = findStubX(yBot + 0.012);
-          if (stubTop !== null && stubBot !== null && Math.abs(stubTop - stubBot) < 0.02) {
+          const stubTop = findStubX(yTop - 0.015) ?? findStubX(yTop - 0.005);
+          const stubBot = findStubX(yBot + 0.015) ?? findStubX(yBot + 0.005);
+          if (stubTop !== null && stubBot !== null && Math.abs(stubTop - stubBot) < 0.025) {
             x = (stubTop + stubBot) / 2;
+          } else if (stubTop !== null) {
+            x = stubTop;
+          } else if (stubBot !== null) {
+            x = stubBot;
           } else {
-            // 2. Otherwise snap to strongest drawn vertical window-frame line within ±2.8%
             let bestX = x, bestScore = -1;
             const step = 1 / frameMap.W;
             for (let off = -0.028; off <= 0.028; off += step) {
@@ -2360,20 +2362,72 @@ STRICT ACCURACY RULES:
             }
             if (bestScore > 0.06) x = bestX;
           }
+          // Walk outward from vertical midpoint along centerline x until hitting exact inner wall faces in wallMask!
+          const gxC = Math.max(1, Math.min(customGW - 2, Math.round(x * customGW)));
+          const gyMid = Math.max(0, Math.min(customGH - 1, Math.round(((yTop + yBot) / 2) * customGH)));
+          const hitWallRow = (gy) => wallMask[gy * customGW + gxC] || wallMask[gy * customGW + gxC - 1] || wallMask[gy * customGW + gxC + 1];
+          if (!hitWallRow(gyMid)) {
+            let gyUp = gyMid;
+            const gyMinLimit = Math.max(0, Math.round((yTop - 0.04) * customGH));
+            while (gyUp > gyMinLimit && !hitWallRow(gyUp - 1)) gyUp--;
+            if (gyUp > gyMinLimit) yTop = gyUp / customGH;
+
+            let gyDn = gyMid;
+            const gyMaxLimit = Math.min(customGH - 1, Math.round((yBot + 0.04) * customGH));
+            while (gyDn < gyMaxLimit && !hitWallRow(gyDn + 1)) gyDn++;
+            if (gyDn < gyMaxLimit) yBot = gyDn / customGH;
+          }
           x1 = x2 = x;
+          y1 = yTop; y2 = yBot;
         } else {
           let y = (y1 + y2) / 2;
-          const xL = Math.min(x1, x2), xR = Math.max(x1, x2);
-          let bestY = y, bestScore = -1;
-          const step = 1 / frameMap.H;
-          for (let off = -0.028; off <= 0.028; off += step) {
-            const ny = Math.max(0, Math.min(1, y + off));
-            const { avg } = sampleSegmentEnergy(frameMap, xL, ny, xR, ny);
-            const score = avg - Math.abs(off) * 0.8;
-            if (score > bestScore) { bestScore = score; bestY = ny; }
+          let xL = Math.min(x1, x2), xR = Math.max(x1, x2);
+          const findStubY = (nx) => {
+            const gx = Math.max(0, Math.min(customGW - 1, Math.round(nx * customGW)));
+            const gy0 = Math.max(0, Math.round((y - 0.035) * customGH));
+            const gy1 = Math.min(customGH - 1, Math.round((y + 0.035) * customGH));
+            let sum = 0, cnt = 0;
+            for (let gy = gy0; gy <= gy1; gy++) {
+              if (wallMask[gy * customGW + gx]) { sum += gy; cnt++; }
+            }
+            return (cnt >= 3 && cnt <= 28) ? (sum / cnt) / customGH : null;
+          };
+          const stubL = findStubY(xL - 0.015) ?? findStubY(xL - 0.005);
+          const stubR = findStubY(xR + 0.015) ?? findStubY(xR + 0.005);
+          if (stubL !== null && stubR !== null && Math.abs(stubL - stubR) < 0.025) {
+            y = (stubL + stubR) / 2;
+          } else if (stubL !== null) {
+            y = stubL;
+          } else if (stubR !== null) {
+            y = stubR;
+          } else {
+            let bestY = y, bestScore = -1;
+            const step = 1 / frameMap.H;
+            for (let off = -0.028; off <= 0.028; off += step) {
+              const ny = Math.max(0, Math.min(1, y + off));
+              const { avg } = sampleSegmentEnergy(frameMap, xL, ny, xR, ny);
+              const score = avg - Math.abs(off) * 0.8;
+              if (score > bestScore) { bestScore = score; bestY = ny; }
+            }
+            if (bestScore > 0.06) y = bestY;
           }
-          if (bestScore > 0.06) y = bestY;
+          // Walk outward from horizontal midpoint along centerline y until hitting exact inner wall faces!
+          const gyC = Math.max(1, Math.min(customGH - 2, Math.round(y * customGH)));
+          const gxMid = Math.max(0, Math.min(customGW - 1, Math.round(((xL + xR) / 2) * customGW)));
+          const hitWallCol = (gx) => wallMask[gyC * customGW + gx] || wallMask[(gyC - 1) * customGW + gx] || wallMask[(gyC + 1) * customGW + gx];
+          if (!hitWallCol(gxMid)) {
+            let gxLt = gxMid;
+            const gxMinLimit = Math.max(0, Math.round((xL - 0.04) * customGW));
+            while (gxLt > gxMinLimit && !hitWallCol(gxLt - 1)) gxLt--;
+            if (gxLt > gxMinLimit) xL = gxLt / customGW;
+
+            let gxRt = gxMid;
+            const gxMaxLimit = Math.min(customGW - 1, Math.round((xR + 0.04) * customGW));
+            while (gxRt < gxMaxLimit && !hitWallCol(gxRt + 1)) gxRt++;
+            if (gxRt < gxMaxLimit) xR = gxRt / customGW;
+          }
           y1 = y2 = y;
+          x1 = xL; x2 = xR;
         }
         return { x1, y1, x2, y2, kind };
       });
@@ -2633,15 +2687,22 @@ function buildAIOpening3D(opening, worldW, worldD, wallH) {
     addCustomPart(g, new THREE.BoxGeometry(0.04, doorTop - 0.06, 0.08), matDarkMetal, 0, doorTop / 2, 0);
     addCustomPart(g, new THREE.BoxGeometry(len - 0.06, doorTop - 0.06, 0.025), matGlass, 0, doorTop / 2, 0, false);
   } else if (opening.kind === 'window') {
-    const sillH = Math.min(0.68, wallH * 0.32);
-    const winTop = Math.min(wallH - 0.12, wallH * 0.90);
+    const sillH = Math.min(0.72, wallH * 0.34);
+    const winTop = Math.min(wallH - 0.16, wallH * 0.88);
     const winH = Math.max(0.4, winTop - sillH);
+    const lintelH = Math.max(0.08, wallH - winTop);
+    // Flush lower sill + upper wall lintel with continuous dark top cap
     addCustomPart(g, new THREE.BoxGeometry(len, sillH, 0.16), matWallWhite, 0, sillH / 2, 0);
-    addCustomPart(g, new THREE.BoxGeometry(len, 0.05, 0.13), matWinFrame, 0, sillH + 0.025, 0);
-    addCustomPart(g, new THREE.BoxGeometry(len, 0.05, 0.13), matWinFrame, 0, winTop, 0);
-    addCustomPart(g, new THREE.BoxGeometry(0.05, winH, 0.13), matWinFrame, -len / 2 + 0.025, sillH + winH / 2, 0);
-    addCustomPart(g, new THREE.BoxGeometry(0.05, winH, 0.13), matWinFrame, len / 2 - 0.025, sillH + winH / 2, 0);
-    addCustomPart(g, new THREE.BoxGeometry(len - 0.06, winH - 0.06, 0.03), matGlass, 0, sillH + winH / 2, 0, false);
+    addCustomPart(g, new THREE.BoxGeometry(len, lintelH, 0.16), matWallMats, 0, winTop + lintelH / 2, 0);
+    // Slim recessed architectural window frame (0.09m deep, seated cleanly inside the 0.16m wall)
+    addCustomPart(g, new THREE.BoxGeometry(len, 0.04, 0.09), matWinFrame, 0, sillH + 0.02, 0);
+    addCustomPart(g, new THREE.BoxGeometry(len, 0.04, 0.09), matWinFrame, 0, winTop - 0.02, 0);
+    addCustomPart(g, new THREE.BoxGeometry(0.04, winH, 0.09), matWinFrame, -len / 2 + 0.02, sillH + winH / 2, 0);
+    addCustomPart(g, new THREE.BoxGeometry(0.04, winH, 0.09), matWinFrame, len / 2 - 0.02, sillH + winH / 2, 0);
+    if (len > 1.2) {
+      addCustomPart(g, new THREE.BoxGeometry(0.03, winH - 0.06, 0.06), matWinFrame, 0, sillH + winH / 2, 0);
+    }
+    addCustomPart(g, new THREE.BoxGeometry(len - 0.06, winH - 0.06, 0.025), matGlass, 0, sillH + winH / 2, 0, false);
   } else {
     // Architectural wooden door frame posts + top header
     const doorH = Math.min(wallH - 0.08, 2.02);
