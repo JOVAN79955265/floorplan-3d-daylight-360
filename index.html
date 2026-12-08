@@ -255,9 +255,9 @@
           </div>
           <div class="ed-row">
             <select id="geminiModelSelect" class="ed-select">
-              <option value="gemini-2.5-flash" selected>gemini-2.5-flash（快速＋高準度）</option>
-              <option value="gemini-2.5-pro">gemini-2.5-pro（最高空間精度）</option>
-              <option value="gemini-2.0-flash">gemini-2.0-flash（備用）</option>
+              <option value="gemini-3.5-flash" selected>gemini-3.5-flash（預設：高精準＋免費）</option>
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（極速＋高配額）</option>
+              <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview（最高精度）</option>
             </select>
           </div>
           <button class="ed-ai-btn" id="edGeminiRun">🤖 呼叫 Gemini 精準辨識平面圖</button>
@@ -1511,7 +1511,9 @@ try {
   const savedKey = localStorage.getItem('gemini_api_key');
   if (savedKey) geminiKeyInput.value = savedKey;
   const savedModel = localStorage.getItem('gemini_model');
-  if (savedModel) geminiModelSelect.value = savedModel;
+  if (savedModel && Array.from(geminiModelSelect.options).some(o => o.value === savedModel)) {
+    geminiModelSelect.value = savedModel;
+  }
 } catch (_) {}
 
 geminiKeyInput.addEventListener('change', () => {
@@ -1660,7 +1662,7 @@ async function callGeminiFloorplanAI() {
     return;
   }
   if (apiKey) { try { localStorage.setItem('gemini_api_key', apiKey); } catch (_) {} }
-  const modelName = geminiModelSelect.value || 'gemini-2.5-flash';
+  const modelName = geminiModelSelect.value || 'gemini-3.5-flash';
 
   edGeminiRun.disabled = true;
   edGeminiRun.textContent = '⏳ Gemini 分析平面圖中...';
