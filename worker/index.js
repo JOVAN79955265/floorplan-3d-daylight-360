@@ -87,15 +87,26 @@ export default {
       });
     }
 
-    const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+    const fallbackChain = model === 'gemini-3.5-flash'
+      ? ['gemini-3.5-flash', 'gemini-3.5-flash-lite']
+      : [model];
 
-    const upstreamRes = await fetch(upstreamUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    let upstreamRes = null;
+    let text = '';
+    for (let i = 0; i < fallbackChain.length; i++) {
+      const targetModel = fallbackChain[i];
+      const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+      upstreamRes = await fetch(upstreamUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      text = await upstreamRes.text();
+      if (upstreamRes.ok || (upstreamRes.status !== 503 && upstreamRes.status !== 429)) {
+        break;
+      }
+    }
 
-    const text = await upstreamRes.text();
     return new Response(text, {
       status: upstreamRes.status,
       headers: { ...headers, 'Content-Type': 'application/json' },
