@@ -2139,6 +2139,7 @@ STRICT ACCURACY RULES:
 4. ${withFurn
   ? `"openings": Detect ALL clearly visible exterior bedroom/room windows ("window") AND floor-to-ceiling glass sliding balcony doors ("sliding_door") between living room/kitchen and balconies as line segments (x1, y1)->(x2, y2). Look carefully along the left, right, top, and bottom outer edges and balcony dividers! Do NOT trace interior hinged door leaves.
 5. "furniture": Detect ALL clearly drawn furniture & fixtures inside plan_bounds — INCLUDING small low cabinets, sideboards next to TV consoles, entryway shoe cabinets, and bedside nightstands (use type="cabinet") — with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, concise Traditional Chinese "label", and EXACT "facing" ("N"=up/top, "S"=down/bottom, "E"=right, "W"=left):
+   - IMPORTANT FOR TV WALLS: If a long TV wall cabinet is visibly split into two segments (e.g. a display/side cabinet with flowers on one side and a TV console with a TV screen on the other), output them as TWO SEPARATE items: the side section as type="cabinet" and ONLY the section holding the TV as type="tv_console"!
    - For "bed": "facing" MUST point from HEADBOARD/PILLOWS toward FOOT of bed (e.g. if pillows are at the TOP wall, facing="S"; if pillows are at the LEFT wall, facing="E").
    - For "sofa", "tv_console", "cabinet", "toilet", "vanity", "wardrobe", "fridge", "desk": "facing" points from BACK (wall side) toward FRONT (open room).`
   : `"openings": Return [].
@@ -2789,11 +2790,13 @@ function buildAIFurniture3D(item, worldW, worldD, wallH) {
         addCustomPart(g, new THREE.CylinderGeometry(0.018, 0.014, 0.12, 8), matDarkMetal, x, 0.06, z);
       });
       addCustomPart(g, new RoundedBoxGeometry(w, 0.34, d, 2, 0.02), matCabinetLight, 0, 0.28, 0);
-      // Slim flat-screen TV + soundbar + decorative vase
-      addCustomPart(g, new THREE.BoxGeometry(w * 0.58, 0.56, 0.04), matTVScreen, 0, 0.80, -d * 0.12);
-      addCustomPart(g, new THREE.BoxGeometry(0.20, 0.08, 0.10), matDarkMetal, 0, 0.49, -d * 0.12);
-      addCustomPart(g, new RoundedBoxGeometry(w * 0.36, 0.045, 0.06, 2, 0.01), matDarkMetal, 0, 0.475, d * 0.14);
-      if (w > 1.2) {
+      // Realistic 55"-65" flat-screen TV (16:9 ratio, clamped so wide consoles don't create giant jumbotrons) + soundbar
+      const tvW = Math.min(1.38, Math.max(0.82, w * 0.44));
+      const tvH = tvW * 0.56;
+      addCustomPart(g, new THREE.BoxGeometry(tvW, tvH, 0.04), matTVScreen, 0, 0.49 + tvH / 2, -d * 0.12);
+      addCustomPart(g, new THREE.BoxGeometry(0.20, 0.07, 0.10), matDarkMetal, 0, 0.485, -d * 0.12);
+      addCustomPart(g, new RoundedBoxGeometry(Math.min(tvW * 0.65, 0.80), 0.042, 0.06, 2, 0.01), matDarkMetal, 0, 0.472, d * 0.14);
+      if (w > 1.35) {
         addCustomPart(g, new THREE.CylinderGeometry(0.045, 0.036, 0.16, 12), matCeramic, -w * 0.39, 0.53, 0);
         const matVaseLeaf = new THREE.MeshStandardMaterial({ color: 0x568259, roughness: 0.75 });
         matVaseLeaf._isCustomPlan = true;
@@ -3203,10 +3206,12 @@ function renderEditorCanvas() {
     edCtx.restore();
   });
 
-  // 4. AI windows & doors in sky blue / amber
+  // 4. AI windows & sliding glass doors in sky/cyan blue; hinged doors in amber
   aiOpenings.forEach(o => {
     edCtx.save();
-    edCtx.strokeStyle = o.kind === 'window' ? 'rgba(14, 165, 233, 0.95)' : 'rgba(217, 119, 6, 0.95)';
+    edCtx.strokeStyle = o.kind === 'window' ? 'rgba(14, 165, 233, 0.95)'
+      : o.kind === 'sliding_door' ? 'rgba(6, 182, 212, 0.95)'
+      : 'rgba(217, 119, 6, 0.95)';
     edCtx.lineWidth = 6;
     edCtx.lineCap = 'butt';
     edCtx.beginPath();
