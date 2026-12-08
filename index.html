@@ -2491,17 +2491,17 @@ function vectorizeMaskToCleanBoxes(mask, GW, GH) {
     return snap;
   }
 
-  const snapX = buildSnapMap(xWeight, 2);
-  const snapY = buildSnapMap(yWeight, 2);
+  const snapX = buildSnapMap(xWeight, 3);
+  const snapY = buildSnapMap(yWeight, 3);
 
-  // 3. Apply quantized coordinates and drop degenerate slivers
+  // 3. Apply quantized coordinates and drop degenerate 1px micro-slivers
   let rects = [];
   for (const r of rawRects) {
     const x1 = snapX.get(r.x1) ?? r.x1;
     const x2 = snapX.get(r.x2) ?? r.x2;
     const y1 = snapY.get(r.y1) ?? r.y1;
     const y2 = snapY.get(r.y2) ?? r.y2;
-    if (x2 > x1 && y2 > y1) rects.push({ x1, x2, y1, y2 });
+    if (x2 - x1 >= 2 && y2 - y1 >= 2) rects.push({ x1, x2, y1, y2 });
   }
 
   // 4. Two-way iterative merge: collapse vertically & horizontally touching rects with identical spans into monolithic CAD wall boxes
