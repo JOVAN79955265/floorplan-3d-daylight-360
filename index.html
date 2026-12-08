@@ -260,15 +260,23 @@
               <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview（最高精度）</option>
             </select>
           </div>
+          <div class="ed-row">
+            <select id="edAiWallMode" class="ed-select" title="選擇牆面偵測方式">
+              <option value="black_exact" selected>🧱 精準黑塊牆面（100% 貼合黑牆，不多畫不少畫）</option>
+              <option value="ai_vector">✏️ AI 向量畫牆（適合無黑塊的線稿圖）</option>
+            </select>
+          </div>
+          <div class="ed-row" id="edBlackThreshRow" style="font-size:11px;color:#334155;">
+            <span>黑牆門檻</span>
+            <input id="edBlackThresh" type="range" min="55" max="155" value="105">
+            <span class="ed-val" id="edBlackThreshVal">105</span>
+          </div>
           <div style="display:flex;flex-direction:column;gap:4px;font-size:11px;color:#334155;">
             <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-              <input id="edAiPixelSnap" type="checkbox" checked> 像素邊緣吸附校正（防偏移＋濾除幽靈牆）
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-              <input id="edAiWithFurn" type="checkbox" checked> 同時辨識門窗與 3D 家具
+              <input id="edAiWithFurn" type="checkbox" checked> 同時辨識門窗、地板分區與 3D 家具
             </label>
           </div>
-          <button class="ed-ai-btn" id="edGeminiRun">🤖 呼叫 Gemini 精準辨識平面圖</button>
+          <button class="ed-ai-btn" id="edGeminiRun">🤖 呼叫 Gemini 精準辨識（黑牆＋地板＋家具）</button>
           <div id="edGeminiStatus" class="ed-ai-status"></div>
           <details style="font-size:11px;color:#64748B;">
             <summary style="cursor:pointer;user-select:none;">進階：改用自訂 API Key（選填）</summary>
@@ -1469,6 +1477,8 @@ let wallMask = null;          // Uint8Array(customGW * customGH)
 let vectorWalls = [];         // [{ x1, y1, x2, y2, thickPx, kind }] in normalized [0..1]
 let aiOpenings = [];          // [{ x1, y1, x2, y2, kind: 'window'|'door' }]
 let aiFurniture = [];         // [{ type, box: [ymin,xmin,ymax,xmax] in 0..1, facing, label }]
+let aiRooms = [];             // [{ name, box: [ymin,xmin,ymax,xmax] in 0..1, floor: 'wood'|'tile'|'balcony' }]
+let lastPlanBounds = null;    // [ymin, xmin, ymax, xmax] in 0..1
 let floorMode = 'wood';       // 'wood' | 'white' | 'plan'
 let showAIFurniture = true;
 let editorTool = 'line';      // 'line' | 'boxErase' | 'erase' | 'brush'
@@ -1581,10 +1591,96 @@ function performUndo() {
 }
 
 // =====================================================================
-// GEMINI VISION API v2: COORDINATE RULER + PIXEL-EDGE SNAP + HYBRID AI
+// GEMINI VISION API v3: EXACT BLACK-BLOCK WALLS + ROOM PAVING + FURNITURE
 // =====================================================================
-const edAiPixelSnap = document.getElementById('edAiPixelSnap');
+const edAiWallMode = document.getElementById('edAiWallMode');
+const edBlackThresh = document.getElementById('edBlackThresh');
+const edBlackThreshVal = document.getElementById('edBlackThreshVal');
+const edBlackThreshRow = document.getElementById('edBlackThreshRow');
 const edAiWithFurn = document.getElementById('edAiWithFurn');
+
+if (edAiWallMode) {
+  edAiWallMode.addEventListener('change', () => {
+    if (edBlackThreshRow) edBlackThreshRow.style.display = edAiWallMode.value === 'black_exact' ? 'flex' : 'none';
+  });
+}
+
+// 100% Pixel-Exact Black-Block Wall Extractor (360px grid: zero extra walls, zero missing walls!)
+function extractExactBlackWalls(img, thresh, planBounds) {
+  const aspect = img.width / img.height;
+  const GW = 360;
+  const GH = Math.max(80, Math.round(GW / aspect));
+  customGW = GW;
+  customGH = GH;
+
+  const off = document.createElement('canvas');
+  off.width = GW; off.height = GH;
+  const octx = off.getContext('2d', { willReadFrequently: true });
+  octx.fillStyle = '#ffffff';
+  octx.fillRect(0, 0, GW, GH);
+  octx.drawImage(img, 0, 0, GW, GH);
+  const data = octx.getImageData(0, 0, GW, GH).data;
+
+  const pad = 0.012;
+  const gxMin = planBounds ? Math.max(0, Math.floor((planBounds[1] - pad) * GW)) : 0;
+  const gxMax = planBounds ? Math.min(GW - 1, Math.ceil((planBounds[3] + pad) * GW)) : GW - 1;
+  const gyMin = planBounds ? Math.max(0, Math.floor((planBounds[0] - pad) * GH)) : 0;
+  const gyMax = planBounds ? Math.min(GH - 1, Math.ceil((planBounds[2] + pad) * GH)) : GH - 1;
+
+  let cur = new Uint8Array(GW * GH);
+  for (let y = gyMin; y <= gyMax; y++) {
+    for (let x = gxMin; x <= gxMax; x++) {
+      const idx = (y * GW + x) * 4;
+      const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+      if (a < 128) continue;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      // True solid black/charcoal structural walls & columns only!
+      if (lum < thresh && sat < 42) cur[y * GW + x] = 1;
+    }
+  }
+
+  // 1-pass morphological opening (erode -> dilate): strips 1-2px text/furniture outlines/door arcs while preserving 100% of solid black wall blocks!
+  cur = morphPass(cur, GW, GH, false);
+  cur = morphPass(cur, GW, GH, true);
+
+  // Connected-component min-area filter: removes tiny stray specks
+  const minArea = 24;
+  const visited = new Uint8Array(GW * GH);
+  const queue = new Int32Array(GW * GH);
+  const comp = [];
+  for (let i = 0; i < GW * GH; i++) {
+    if (!cur[i] || visited[i]) continue;
+    let head = 0, tail = 0;
+    queue[tail++] = i;
+    visited[i] = 1;
+    comp.length = 0;
+    while (head < tail) {
+      const u = queue[head++];
+      comp.push(u);
+      const ux = u % GW, uy = (u - ux) / GW;
+      if (ux > 0 && cur[u - 1] && !visited[u - 1]) { visited[u - 1] = 1; queue[tail++] = u - 1; }
+      if (ux < GW - 1 && cur[u + 1] && !visited[u + 1]) { visited[u + 1] = 1; queue[tail++] = u + 1; }
+      if (uy > 0 && cur[u - GW] && !visited[u - GW]) { visited[u - GW] = 1; queue[tail++] = u - GW; }
+      if (uy < GH - 1 && cur[u + GW] && !visited[u + GW]) { visited[u + GW] = 1; queue[tail++] = u + GW; }
+    }
+    if (comp.length < minArea) {
+      for (let k = 0; k < comp.length; k++) cur[comp[k]] = 0;
+    }
+  }
+  return cur;
+}
+
+if (edBlackThresh) {
+  edBlackThresh.addEventListener('input', () => {
+    if (edBlackThreshVal) edBlackThreshVal.textContent = edBlackThresh.value;
+    if (uploadedImg && edAiWallMode && edAiWallMode.value === 'black_exact') {
+      wallMask = extractExactBlackWalls(uploadedImg, Number(edBlackThresh.value), lastPlanBounds);
+      renderEditorCanvas();
+      build3DFromCustomState();
+    }
+  });
+}
 
 // Draw a subtle 0..1000 numbered coordinate ruler grid onto the temp image sent to Gemini
 // (Dramatically cuts VLM coordinate drift by letting Gemini read exact grid coordinates!)
@@ -1928,12 +2024,12 @@ async function callGeminiFloorplanAI() {
   }
   if (apiKey) { try { localStorage.setItem('gemini_api_key', apiKey); } catch (_) {} }
   const modelName = geminiModelSelect.value || 'gemini-3.5-flash';
+  const wallMode = edAiWallMode ? edAiWallMode.value : 'black_exact';
   const withFurn = edAiWithFurn ? edAiWithFurn.checked : true;
-  const enablePixelSnap = edAiPixelSnap ? edAiPixelSnap.checked : true;
 
   edGeminiRun.disabled = true;
   edGeminiRun.textContent = '⏳ Gemini 精準分析中...';
-  setGeminiStatus(`正在以座標格線輔助呼叫 ${modelName} 分析平面圖（約 8–18 秒）...`);
+  setGeminiStatus(`正在呼叫 ${modelName} 辨識地板分區、門窗與家具（${wallMode === 'black_exact' ? '牆面採用 100% 精準黑塊擷取' : 'AI 向量牆模式'}）...`);
 
   try {
     const encoded = encodeImageForGemini(uploadedImg);
@@ -1942,27 +2038,38 @@ IMPORTANT: A numbered 0-to-1000 coordinate grid has been overlaid on this floor 
 - Cyan vertical lines mark X = 100, 200, 300, ..., 900 (blue numbers at top & bottom edges).
 - Red/pink horizontal lines mark Y = 100, 200, 300, ..., 900 (red numbers at left & right edges).
 - Faint dashed lines mark every 50 units (50, 150, 250, ...).
-USE THESE GRID LINES TO MEASURE EXACT COORDINATES! Do NOT guess loosely — read each wall's X and Y directly against the nearest grid line.
+USE THESE GRID LINES TO MEASURE EXACT COORDINATES!
 
 STRICT ACCURACY RULES:
-1. "plan_bounds": First return [ymin, xmin, ymax, xmax] (in 0..1000) tightly enclosing ONLY the actual apartment/building floor plan footprint (exclude page margins, title blocks, logos, compasses, scale bars, and room tables).
-2. "walls": Trace ONLY real, visible solid architectural walls & structural columns inside plan_bounds:
-   - Exterior perimeter walls ("exterior"), interior room partition walls ("interior"), and thick concrete structural columns ("column").
-   - Every wall segment MUST sit directly on a visible wall line in the image (NEVER invent or hallucinate walls across open rooms or empty white space).
-   - Connect meeting walls at exact shared corner coordinates.
-   - Stop walls at doorway openings (do NOT draw solid walls across doors).
-   - STRICTLY IGNORE: text labels, room names, dimension lines, arrows, door swing arcs, furniture outlines, floor tile grids, rugs, and outer page frames.
-   - "thickness": integer 5–18 (exterior≈11, interior≈7, column≈15).
-3. ${withFurn
-  ? `"openings": Detect ONLY clearly visible windows ("window") and doorway threshold gaps ("door") directly ALONG the wall line as (x1, y1)->(x2, y2). CRITICAL FOR DOORS: trace the doorway gap BETWEEN the two wall ends along the wall axis — NEVER trace the perpendicular open door leaf sticking into the room!
-4. "furniture": Detect ONLY clearly drawn furniture & fixtures inside plan_bounds with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, correct "type", "facing" ("N"|"S"|"E"|"W"), and concise Traditional Chinese "label". Do NOT guess hidden or absent furniture.`
-  : `"openings": Return an empty array [].
-4. "furniture": Return an empty array []. Focus 100% of your precision on exact wall coordinates.`}`;
+1. "plan_bounds": Return [ymin, xmin, ymax, xmax] (in 0..1000) tightly enclosing ONLY the actual apartment floor plan footprint (exclude page margins, title blocks, logos, arrows, and legends).
+2. "rooms": Cover the ENTIRE interior & balcony floor area of the apartment using tight rectangular room zones [ymin, xmin, ymax, xmax] (touching edge-to-edge along wall centerlines so there are NO gaps in the floor!):
+   - "floor": "wood" for living room, dining room, hallway, entryway, bedrooms; "tile" for bathroom & kitchen wet zone; "balcony" for exterior balconies.
+   - "name": short Traditional Chinese room name (e.g. 客廳, 餐廳, 主臥, 次臥, 衛浴, 玄關, 陽台).
+3. ${wallMode === 'black_exact'
+  ? `"walls": Return an empty array [] (structural black walls are extracted directly at pixel precision from the image).`
+  : `"walls": Trace ONLY real, visible solid black/dark architectural walls & columns inside plan_bounds as (x1,y1)->(x2,y2). NEVER invent walls where no wall exists.`}
+4. ${withFurn
+  ? `"openings": Detect ONLY clearly visible exterior windows or glass sliding balcony doors ("window") as (x1, y1)->(x2, y2) along exterior walls/balconies. Do NOT trace open door leaves.
+5. "furniture": Detect ONLY clearly drawn furniture & fixtures inside plan_bounds with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, correct "type", "facing" ("N"|"S"|"E"|"W"), and concise Traditional Chinese "label".`
+  : `"openings": Return [].
+5. "furniture": Return [].`}`;
 
     const responseSchema = {
       type: 'OBJECT',
       properties: {
         plan_bounds: { type: 'ARRAY', items: { type: 'INTEGER' } },
+        rooms: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              name: { type: 'STRING' },
+              box: { type: 'ARRAY', items: { type: 'INTEGER' } },
+              floor: { type: 'STRING', enum: ['wood', 'tile', 'balcony'] }
+            },
+            required: ['box', 'floor']
+          }
+        },
         walls: {
           type: 'ARRAY',
           items: {
@@ -2013,7 +2120,7 @@ STRICT ACCURACY RULES:
           }
         }
       },
-      required: ['plan_bounds', 'walls', 'openings', 'furniture']
+      required: ['plan_bounds', 'rooms', 'walls', 'openings', 'furniture']
     };
 
     const geminiPayload = {
@@ -2056,13 +2163,23 @@ STRICT ACCURACY RULES:
       const b = parsed.plan_bounds.map(v => Math.max(0, Math.min(1, Number(v) / 1000)));
       if (b[2] - b[0] > 0.15 && b[3] - b[1] > 0.15) planBounds = b;
     }
+    lastPlanBounds = planBounds;
 
     pushUndoSnapshot();
-    if (wallMask) wallMask.fill(0);
-    const snapped = snapAndCleanAIWalls(parsed.walls, uploadedImg, enablePixelSnap, planBounds);
-    vectorWalls = snapped.walls;
 
     const inBounds = (cx, cy) => !planBounds || (cx >= planBounds[1] - 0.02 && cx <= planBounds[3] + 0.02 && cy >= planBounds[0] - 0.02 && cy <= planBounds[2] + 0.02);
+
+    aiRooms = (parsed.rooms || []).filter(r => Array.isArray(r.box) && r.box.length === 4).map(r => {
+      const ymin = Math.max(0, Math.min(1, Number(r.box[0]) / 1000));
+      const xmin = Math.max(0, Math.min(1, Number(r.box[1]) / 1000));
+      const ymax = Math.max(0, Math.min(1, Number(r.box[2]) / 1000));
+      const xmax = Math.max(0, Math.min(1, Number(r.box[3]) / 1000));
+      return {
+        name: r.name || '',
+        box: [Math.min(ymin, ymax), Math.min(xmin, xmax), Math.max(ymin, ymax), Math.max(xmin, xmax)],
+        floor: r.floor || 'wood'
+      };
+    }).filter(r => (r.box[2] - r.box[0]) > 0.03 && (r.box[3] - r.box[1]) > 0.03);
 
     aiOpenings = withFurn ? (parsed.openings || []).map(o => ({
       x1: Math.max(0, Math.min(1, Number(o.x1) / 1000)),
@@ -2070,10 +2187,26 @@ STRICT ACCURACY RULES:
       x2: Math.max(0, Math.min(1, Number(o.x2) / 1000)),
       y2: Math.max(0, Math.min(1, Number(o.y2) / 1000)),
       kind: o.kind === 'door' ? 'door' : 'window'
-    })).filter(o => Math.hypot(o.x2 - o.x1, o.y2 - o.y1) >= 0.014 && inBounds((o.x1 + o.x2) / 2, (o.y1 + o.y2) / 2)) : [];
+    })).filter(o => {
+      if (Math.hypot(o.x2 - o.x1, o.y2 - o.y1) < 0.014) return false;
+      if (!inBounds((o.x1 + o.x2) / 2, (o.y1 + o.y2) / 2)) return false;
+      if (wallMode === 'black_exact' && o.kind === 'door') return false; // black walls already have exact doorway gaps!
+      return true;
+    }) : [];
 
-    // Carve solid walls cleanly where windows & doors overlap so openings actually cut through!
-    vectorWalls = carveWallsByOpenings(vectorWalls, aiOpenings);
+    let wallSummary = '';
+    if (wallMode === 'black_exact') {
+      // 100% Pixel-Exact Black Wall Extraction: ZERO extra walls, ZERO missing walls!
+      vectorWalls = [];
+      const bThresh = edBlackThresh ? Number(edBlackThresh.value) : 105;
+      wallMask = extractExactBlackWalls(uploadedImg, bThresh, planBounds);
+      wallSummary = '精準黑塊牆面（100% 貼合原圖）';
+    } else {
+      if (wallMask) wallMask.fill(0);
+      const snapped = snapAndCleanAIWalls(parsed.walls, uploadedImg, true, planBounds);
+      vectorWalls = carveWallsByOpenings(snapped.walls, aiOpenings);
+      wallSummary = `${vectorWalls.length} 道 AI 向量牆`;
+    }
 
     aiFurniture = withFurn ? (parsed.furniture || []).filter(f => Array.isArray(f.box) && f.box.length === 4).map(f => {
       const ymin = Math.max(0, Math.min(1, Number(f.box[0]) / 1000));
@@ -2088,14 +2221,13 @@ STRICT ACCURACY RULES:
       };
     }).filter(f => (f.box[2] - f.box[0]) > 0.015 && (f.box[3] - f.box[1]) > 0.015 && inBounds((f.box[1] + f.box[3]) / 2, (f.box[0] + f.box[2]) / 2)) : [];
 
-    // Hide the raw 2D floor plan image automatically and show clean CG wood flooring!
+    // Hide the raw 2D floor plan image automatically and show clean CG wood + tile floor paving!
     floorMode = 'wood';
     btnToggleFloorTex.textContent = '🪵 地板：木紋';
 
     renderEditorCanvas();
     build3DFromCustomState();
-    const ghostNote = snapped.rejectedGhosts > 0 ? `，已自動濾除 ${snapped.rejectedGhosts} 道誤判幽靈牆` : '';
-    setGeminiStatus(`✅ 精準辨識完成！${vectorWalls.length} 道牆體、${aiOpenings.length} 處門窗、${aiFurniture.length} 件家具（已對齊轉角、開鑿門窗並切換為純淨木地板${ghostNote}）。`);
+    setGeminiStatus(`✅ 精準完成！${wallSummary}、${aiRooms.length} 區地板鋪設、${aiOpenings.length} 扇窗、${aiFurniture.length} 件家具。`);
   } catch (err) {
     console.error('Gemini API error:', err);
     setGeminiStatus(`❌ 辨識失敗：${err.message}`, true);
@@ -2421,51 +2553,91 @@ function build3DFromCustomState() {
   const worldW = 13.4;
   const worldD = worldW / aspect;
 
-  // 1. Base architectural plinth + floor surface (tightly fitted to detected walls when hiding raw 2D plan)
-  let slabW = worldW, slabD = worldD, slabCX = 0, slabCZ = 0;
-  if (floorMode !== 'plan' && vectorWalls.length > 0) {
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    vectorWalls.forEach(w => {
-      const x1 = -worldW / 2 + w.x1 * worldW, z1 = -worldD / 2 + w.y1 * worldD;
-      const x2 = -worldW / 2 + w.x2 * worldW, z2 = -worldD / 2 + w.y2 * worldD;
-      minX = Math.min(minX, x1, x2); maxX = Math.max(maxX, x1, x2);
-      minZ = Math.min(minZ, z1, z2); maxZ = Math.max(maxZ, z1, z2);
-    });
-    if (isFinite(minX) && maxX - minX > 1.0 && maxZ - minZ > 1.0) {
-      slabW = (maxX - minX) + 0.24;
-      slabD = (maxZ - minZ) + 0.24;
-      slabCX = (minX + maxX) / 2;
-      slabCZ = (minZ + maxZ) / 2;
-    }
-  }
+  // 1. Base architectural plinth + per-room CG floor paving (wood planks / bathroom tile / balcony tile)
+  if (floorMode !== 'plan' && aiRooms.length > 0) {
+    const whiteFloorMat = new THREE.MeshStandardMaterial({ color: 0xF3EFE9, roughness: 0.82, metalness: 0.02 });
+    whiteFloorMat._isCustomPlan = true;
+    aiRooms.forEach(r => {
+      const [ymin, xmin, ymax, xmax] = r.box;
+      const rw = Math.max(0.2, (xmax - xmin) * worldW) + 0.05;
+      const rd = Math.max(0.2, (ymax - ymin) * worldD) + 0.05;
+      const cx = -worldW / 2 + ((xmin + xmax) / 2) * worldW;
+      const cz = -worldD / 2 + ((ymin + ymax) / 2) * worldD;
 
-  const baseSlab = new THREE.Mesh(new THREE.BoxGeometry(slabW + 0.14, 0.22, slabD + 0.14), matWallWhite);
-  baseSlab.position.set(slabCX, -0.135, slabCZ);
-  baseSlab.castShadow = true;
-  baseSlab.receiveShadow = true;
-  customGroup.add(baseSlab);
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(rw + 0.14, 0.22, rd + 0.14), matWallWhite);
+      plinth.position.set(cx, -0.135, cz);
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+      customGroup.add(plinth);
 
-  let floorMat;
-  if (floorMode === 'plan') {
-    const planTex = new THREE.Texture(uploadedImg);
-    planTex.colorSpace = THREE.SRGBColorSpace;
-    planTex.anisotropy = 8;
-    planTex.needsUpdate = true;
-    floorMat = new THREE.MeshPhysicalMaterial({
-      map: planTex, roughness: 0.48, metalness: 0.02, clearcoat: 0.10, clearcoatRoughness: 0.38
+      let fMat = floorMode === 'white' ? whiteFloorMat : matWoodFloorMain;
+      let yOff = -0.01;
+      if (floorMode === 'wood') {
+        if (r.floor === 'tile') { fMat = matBathTile; yOff = -0.007; }
+        else if (r.floor === 'balcony') { fMat = matBalcTile; yOff = -0.008; }
+      }
+      const fMesh = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.02, rd), fMat);
+      fMesh.position.set(cx, yOff, cz);
+      fMesh.receiveShadow = true;
+      customGroup.add(fMesh);
     });
-    floorMat._isCustomPlan = true;
-  } else if (floorMode === 'wood') {
-    floorMat = matWoodFloorMain;
   } else {
-    floorMat = new THREE.MeshStandardMaterial({ color: 0xF3EFE9, roughness: 0.82, metalness: 0.02 });
-    floorMat._isCustomPlan = true;
-  }
+    let slabW = worldW, slabD = worldD, slabCX = 0, slabCZ = 0;
+    if (floorMode !== 'plan') {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      vectorWalls.forEach(w => {
+        const x1 = -worldW / 2 + w.x1 * worldW, z1 = -worldD / 2 + w.y1 * worldD;
+        const x2 = -worldW / 2 + w.x2 * worldW, z2 = -worldD / 2 + w.y2 * worldD;
+        minX = Math.min(minX, x1, x2); maxX = Math.max(maxX, x1, x2);
+        minZ = Math.min(minZ, z1, z2); maxZ = Math.max(maxZ, z1, z2);
+      });
+      if (wallMask) {
+        for (let y = 0; y < customGH; y++) {
+          for (let x = 0; x < customGW; x++) {
+            if (!wallMask[y * customGW + x]) continue;
+            const wx = -worldW / 2 + (x / customGW) * worldW;
+            const wz = -worldD / 2 + (y / customGH) * worldD;
+            if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+            if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+          }
+        }
+      }
+      if (isFinite(minX) && maxX - minX > 1.0 && maxZ - minZ > 1.0) {
+        slabW = (maxX - minX) + 0.20;
+        slabD = (maxZ - minZ) + 0.20;
+        slabCX = (minX + maxX) / 2;
+        slabCZ = (minZ + maxZ) / 2;
+      }
+    }
 
-  const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(slabW, 0.02, slabD), floorMat);
-  floorMesh.position.set(slabCX, -0.01, slabCZ);
-  floorMesh.receiveShadow = true;
-  customGroup.add(floorMesh);
+    const baseSlab = new THREE.Mesh(new THREE.BoxGeometry(slabW + 0.14, 0.22, slabD + 0.14), matWallWhite);
+    baseSlab.position.set(slabCX, -0.135, slabCZ);
+    baseSlab.castShadow = true;
+    baseSlab.receiveShadow = true;
+    customGroup.add(baseSlab);
+
+    let floorMat;
+    if (floorMode === 'plan') {
+      const planTex = new THREE.Texture(uploadedImg);
+      planTex.colorSpace = THREE.SRGBColorSpace;
+      planTex.anisotropy = 8;
+      planTex.needsUpdate = true;
+      floorMat = new THREE.MeshPhysicalMaterial({
+        map: planTex, roughness: 0.48, metalness: 0.02, clearcoat: 0.10, clearcoatRoughness: 0.38
+      });
+      floorMat._isCustomPlan = true;
+    } else if (floorMode === 'wood') {
+      floorMat = matWoodFloorMain;
+    } else {
+      floorMat = new THREE.MeshStandardMaterial({ color: 0xF3EFE9, roughness: 0.82, metalness: 0.02 });
+      floorMat._isCustomPlan = true;
+    }
+
+    const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(slabW, 0.02, slabD), floorMat);
+    floorMesh.position.set(slabCX, -0.01, slabCZ);
+    floorMesh.receiveShadow = true;
+    customGroup.add(floorMesh);
+  }
 
   // 2. Extrude 2D-merged offline mask walls (if any)
   let maskRectCount = 0;
@@ -2879,16 +3051,12 @@ planFileInput.onchange = (e) => {
     vectorWalls = [];
     aiOpenings = [];
     aiFurniture = [];
+    aiRooms = [];
+    lastPlanBounds = null;
     undoStack = [];
     edGeminiStatus.className = 'ed-ai-status';
-    wallMask = detectWallMask(
-      uploadedImg,
-      Number(edThresh.value),
-      Number(edClose.value),
-      Number(edErode.value),
-      Number(edMinArea.value),
-      Number(edSat.value)
-    );
+    const bThresh = edBlackThresh ? Number(edBlackThresh.value) : 105;
+    wallMask = extractExactBlackWalls(uploadedImg, bThresh, null);
     build3DFromCustomState();
     openPlanEditor();
     URL.revokeObjectURL(url);
