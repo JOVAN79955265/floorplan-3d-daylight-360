@@ -2130,9 +2130,9 @@ USE THESE GRID LINES TO MEASURE EXACT COORDINATES!
 
 STRICT ACCURACY RULES:
 1. "plan_bounds": Return [ymin, xmin, ymax, xmax] (in 0..1000) tightly enclosing ONLY the actual apartment floor plan footprint (exclude page margins, title blocks, logos, arrows, and legends).
-2. "rooms": Cover the ENTIRE interior & balcony floor area of the apartment (including every doorway threshold and kitchen passage) using tight rectangular room zones [ymin, xmin, ymax, xmax] touching edge-to-edge along wall centerlines so there are ZERO gaps in the floor!
-   - "floor": Judge from the ACTUAL floor pattern drawn in the image! Use "wood" wherever wood planks are drawn (INCLUDING open kitchens if wood planks continue into the kitchen!), use "tile" ONLY where square ceramic bathroom/wet-room tiles are drawn, and use "balcony" for exterior balconies.
-   - "name": short Traditional Chinese room name (e.g. 客廳, 餐廳, 廚房, 主臥, 次臥, 衛浴, 玄關, 陽台).
+2. "rooms": Cover the ENTIRE interior, balcony, and exterior planter-box floor area of the apartment (including every doorway threshold and kitchen passage) using tight rectangular room zones [ymin, xmin, ymax, xmax] touching edge-to-edge along wall centerlines so there are ZERO gaps in the floor!
+   - "floor": Judge from the ACTUAL floor pattern drawn in the image! Use "wood" wherever wood planks are drawn (INCLUDING open kitchens if wood planks continue into the kitchen!), use "tile" ONLY where square ceramic bathroom/wet-room tiles are drawn, use "balcony" for exterior balconies (前陽台/後陽台), and use "planter" for narrow exterior flower/planter ledges (花台) outside bedroom windows!
+   - "name": short Traditional Chinese room name (e.g. 客廳, 餐廳, 廚房, 主臥, 次臥, 衛浴, 玄關, 前陽台, 後陽台, 花台).
 3. ${wallMode === 'black_exact'
   ? `"walls": Return an empty array [] (structural black walls are extracted directly at pixel precision from the image).`
   : `"walls": Trace ONLY real, visible solid black/dark architectural walls & columns inside plan_bounds as (x1,y1)->(x2,y2). NEVER invent walls where no wall exists.`}
@@ -2156,7 +2156,7 @@ STRICT ACCURACY RULES:
             properties: {
               name: { type: 'STRING' },
               box: { type: 'ARRAY', items: { type: 'INTEGER' } },
-              floor: { type: 'STRING', enum: ['wood', 'tile', 'balcony'] }
+              floor: { type: 'STRING', enum: ['wood', 'tile', 'balcony', 'planter'] }
             },
             required: ['box', 'floor']
           }
@@ -2333,24 +2333,44 @@ STRICT ACCURACY RULES:
         if (isVert) {
           let x = (x1 + x2) / 2;
           let yTop = Math.min(y1, y2), yBot = Math.max(y1, y2);
-          const findStubX = (ny) => {
-            const gy = Math.max(0, Math.min(customGH - 1, Math.round(ny * customGH)));
-            const gx0 = Math.max(0, Math.round((x - 0.035) * customGW));
-            const gx1 = Math.min(customGW - 1, Math.round((x + 0.035) * customGW));
+          const gyMid = Math.max(0, Math.min(customGH - 1, Math.round(((yTop + yBot) / 2) * customGH)));
+          const gxGuess = Math.max(0, Math.min(customGW - 1, Math.round(x * customGW)));
+          const probeR = Math.round(customGW * 0.028); // ±2.8% horizontal probe to catch wall stubs even if AI x drifted slightly
+
+          const rowWallStats = (gy) => {
             let sum = 0, cnt = 0;
-            for (let gx = gx0; gx <= gx1; gx++) {
+            const g0 = Math.max(0, gxGuess - probeR), g1 = Math.min(customGW - 1, gxGuess + probeR);
+            for (let gx = g0; gx <= g1; gx++) {
               if (wallMask[gy * customGW + gx]) { sum += gx; cnt++; }
             }
-            return (cnt >= 3 && cnt <= 28) ? (sum / cnt) / customGW : null;
+            return { cnt, cx: cnt > 0 ? (sum / cnt) / customGW : null };
           };
-          const stubTop = findStubX(yTop - 0.015) ?? findStubX(yTop - 0.005);
-          const stubBot = findStubX(yBot + 0.015) ?? findStubX(yBot + 0.005);
-          if (stubTop !== null && stubBot !== null && Math.abs(stubTop - stubBot) < 0.025) {
-            x = (stubTop + stubBot) / 2;
-          } else if (stubTop !== null) {
-            x = stubTop;
-          } else if (stubBot !== null) {
-            x = stubBot;
+
+          // Walk upward from midpoint until hitting the exact bottom face of the top wall stub
+          let gyUp = gyMid;
+          const gyMinLim = Math.max(2, Math.round((yTop - 0.04) * customGH));
+          while (gyUp > gyMinLim && rowWallStats(gyUp - 1).cnt < 3) gyUp--;
+          const hitTop = gyUp > gyMinLim;
+          if (hitTop) yTop = gyUp / customGH;
+
+          // Walk downward from midpoint until hitting the exact top face of the bottom wall stub
+          let gyDn = gyMid;
+          const gyMaxLim = Math.min(customGH - 3, Math.round((yBot + 0.04) * customGH));
+          while (gyDn < gyMaxLim && rowWallStats(gyDn + 1).cnt < 3) gyDn++;
+          const hitBot = gyDn < gyMaxLim;
+          if (hitBot) yBot = gyDn / customGH;
+
+          // Measure stub centerline right inside the top & bottom stubs (2px past the opening edge)
+          const stTop = hitTop ? rowWallStats(Math.max(0, gyUp - 2)) : { cnt: 0, cx: null };
+          const stBot = hitBot ? rowWallStats(Math.min(customGH - 1, gyDn + 2)) : { cnt: 0, cx: null };
+          const validTop = stTop.cx !== null && stTop.cnt <= 24;
+          const validBot = stBot.cx !== null && stBot.cnt <= 24;
+          if (validTop && validBot && Math.abs(stTop.cx - stBot.cx) < 0.025) {
+            x = (stTop.cx + stBot.cx) / 2;
+          } else if (validTop) {
+            x = stTop.cx;
+          } else if (validBot) {
+            x = stBot.cx;
           } else {
             let bestX = x, bestScore = -1;
             const step = 1 / frameMap.W;
@@ -2362,44 +2382,46 @@ STRICT ACCURACY RULES:
             }
             if (bestScore > 0.06) x = bestX;
           }
-          // Walk outward from vertical midpoint along centerline x until hitting exact inner wall faces in wallMask!
-          const gxC = Math.max(1, Math.min(customGW - 2, Math.round(x * customGW)));
-          const gyMid = Math.max(0, Math.min(customGH - 1, Math.round(((yTop + yBot) / 2) * customGH)));
-          const hitWallRow = (gy) => wallMask[gy * customGW + gxC] || wallMask[gy * customGW + gxC - 1] || wallMask[gy * customGW + gxC + 1];
-          if (!hitWallRow(gyMid)) {
-            let gyUp = gyMid;
-            const gyMinLimit = Math.max(0, Math.round((yTop - 0.04) * customGH));
-            while (gyUp > gyMinLimit && !hitWallRow(gyUp - 1)) gyUp--;
-            if (gyUp > gyMinLimit) yTop = gyUp / customGH;
-
-            let gyDn = gyMid;
-            const gyMaxLimit = Math.min(customGH - 1, Math.round((yBot + 0.04) * customGH));
-            while (gyDn < gyMaxLimit && !hitWallRow(gyDn + 1)) gyDn++;
-            if (gyDn < gyMaxLimit) yBot = gyDn / customGH;
-          }
           x1 = x2 = x;
           y1 = yTop; y2 = yBot;
         } else {
           let y = (y1 + y2) / 2;
           let xL = Math.min(x1, x2), xR = Math.max(x1, x2);
-          const findStubY = (nx) => {
-            const gx = Math.max(0, Math.min(customGW - 1, Math.round(nx * customGW)));
-            const gy0 = Math.max(0, Math.round((y - 0.035) * customGH));
-            const gy1 = Math.min(customGH - 1, Math.round((y + 0.035) * customGH));
+          const gxMid = Math.max(0, Math.min(customGW - 1, Math.round(((xL + xR) / 2) * customGW)));
+          const gyGuess = Math.max(0, Math.min(customGH - 1, Math.round(y * customGH)));
+          const probeR = Math.round(customGH * 0.028);
+
+          const colWallStats = (gx) => {
             let sum = 0, cnt = 0;
-            for (let gy = gy0; gy <= gy1; gy++) {
+            const g0 = Math.max(0, gyGuess - probeR), g1 = Math.min(customGH - 1, gyGuess + probeR);
+            for (let gy = g0; gy <= g1; gy++) {
               if (wallMask[gy * customGW + gx]) { sum += gy; cnt++; }
             }
-            return (cnt >= 3 && cnt <= 28) ? (sum / cnt) / customGH : null;
+            return { cnt, cy: cnt > 0 ? (sum / cnt) / customGH : null };
           };
-          const stubL = findStubY(xL - 0.015) ?? findStubY(xL - 0.005);
-          const stubR = findStubY(xR + 0.015) ?? findStubY(xR + 0.005);
-          if (stubL !== null && stubR !== null && Math.abs(stubL - stubR) < 0.025) {
-            y = (stubL + stubR) / 2;
-          } else if (stubL !== null) {
-            y = stubL;
-          } else if (stubR !== null) {
-            y = stubR;
+
+          let gxLt = gxMid;
+          const gxMinLim = Math.max(2, Math.round((xL - 0.04) * customGW));
+          while (gxLt > gxMinLim && colWallStats(gxLt - 1).cnt < 3) gxLt--;
+          const hitL = gxLt > gxMinLim;
+          if (hitL) xL = gxLt / customGW;
+
+          let gxRt = gxMid;
+          const gxMaxLim = Math.min(customGW - 3, Math.round((xR + 0.04) * customGW));
+          while (gxRt < gxMaxLim && colWallStats(gxRt + 1).cnt < 3) gxRt++;
+          const hitR = gxRt < gxMaxLim;
+          if (hitR) xR = gxRt / customGW;
+
+          const stL = hitL ? colWallStats(Math.max(0, gxLt - 2)) : { cnt: 0, cy: null };
+          const stR = hitR ? colWallStats(Math.min(customGW - 1, gxRt + 2)) : { cnt: 0, cy: null };
+          const validL = stL.cy !== null && stL.cnt <= 24;
+          const validR = stR.cy !== null && stR.cnt <= 24;
+          if (validL && validR && Math.abs(stL.cy - stR.cy) < 0.025) {
+            y = (stL.cy + stR.cy) / 2;
+          } else if (validL) {
+            y = stL.cy;
+          } else if (validR) {
+            y = stR.cy;
           } else {
             let bestY = y, bestScore = -1;
             const step = 1 / frameMap.H;
@@ -2410,21 +2432,6 @@ STRICT ACCURACY RULES:
               if (score > bestScore) { bestScore = score; bestY = ny; }
             }
             if (bestScore > 0.06) y = bestY;
-          }
-          // Walk outward from horizontal midpoint along centerline y until hitting exact inner wall faces!
-          const gyC = Math.max(1, Math.min(customGH - 2, Math.round(y * customGH)));
-          const gxMid = Math.max(0, Math.min(customGW - 1, Math.round(((xL + xR) / 2) * customGW)));
-          const hitWallCol = (gx) => wallMask[gyC * customGW + gx] || wallMask[(gyC - 1) * customGW + gx] || wallMask[(gyC + 1) * customGW + gx];
-          if (!hitWallCol(gxMid)) {
-            let gxLt = gxMid;
-            const gxMinLimit = Math.max(0, Math.round((xL - 0.04) * customGW));
-            while (gxLt > gxMinLimit && !hitWallCol(gxLt - 1)) gxLt--;
-            if (gxLt > gxMinLimit) xL = gxLt / customGW;
-
-            let gxRt = gxMid;
-            const gxMaxLimit = Math.min(customGW - 1, Math.round((xR + 0.04) * customGW));
-            while (gxRt < gxMaxLimit && !hitWallCol(gxRt + 1)) gxRt++;
-            if (gxRt < gxMaxLimit) xR = gxRt / customGW;
           }
           y1 = y2 = y;
           x1 = xL; x2 = xR;
@@ -3072,12 +3079,43 @@ function build3DFromCustomState() {
   if (floorMode !== 'plan' && aiRooms.length > 0) {
     const whiteFloorMat = new THREE.MeshStandardMaterial({ color: 0xF3EFE9, roughness: 0.82, metalness: 0.02 });
     whiteFloorMat._isCustomPlan = true;
+    const matSoil = new THREE.MeshStandardMaterial({ color: 0x4A3A2C, roughness: 0.95 });
+    matSoil._isCustomPlan = true;
+    const matShrub = new THREE.MeshStandardMaterial({ color: 0x4E8254, roughness: 0.78 });
+    matShrub._isCustomPlan = true;
+
     aiRooms.forEach(r => {
       const [ymin, xmin, ymax, xmax] = r.box;
-      const rw = Math.max(0.2, (xmax - xmin) * worldW) + 0.14;
-      const rd = Math.max(0.2, (ymax - ymin) * worldD) + 0.14;
+      const rw = Math.max(0.2, (xmax - xmin) * worldW) + (r.floor === 'planter' ? 0.02 : 0.14);
+      const rd = Math.max(0.2, (ymax - ymin) * worldD) + (r.floor === 'planter' ? 0.02 : 0.14);
       const cx = -worldW / 2 + ((xmin + xmax) / 2) * worldW;
       const cz = -worldD / 2 + ((ymin + ymax) / 2) * worldD;
+
+      // Exterior window planter box (花台)
+      if (r.floor === 'planter') {
+        const pg = new THREE.Group();
+        pg.position.set(cx, 0, cz);
+        const ph = 0.42;
+        addCustomPart(pg, new THREE.BoxGeometry(rw, ph, rd), matWallWhite, 0, ph / 2 - 0.02, 0);
+        addCustomPart(pg, new THREE.BoxGeometry(Math.max(0.08, rw - 0.12), 0.04, Math.max(0.08, rd - 0.12)), matSoil, 0, ph - 0.01, 0, false);
+        const alongZ = rd >= rw;
+        const span = alongZ ? rd : rw;
+        const count = Math.max(2, Math.min(6, Math.round(span / 0.42)));
+        for (let i = 0; i < count; i++) {
+          const t = count === 1 ? 0 : -span * 0.36 + (i / (count - 1)) * span * 0.72;
+          const bx = alongZ ? 0 : t;
+          const bz = alongZ ? t : 0;
+          const rad = Math.min(0.16, Math.min(rw, rd) * 0.34);
+          addCustomPart(pg, new THREE.DodecahedronGeometry(rad, 1), matShrub, bx, ph + rad * 0.65, bz);
+          if (i % 2 === 0) {
+            addCustomPart(pg, new THREE.SphereGeometry(rad * 0.28, 8, 6), matYellowPillow, bx + 0.03, ph + rad * 1.15, bz - 0.02);
+          } else {
+            addCustomPart(pg, new THREE.SphereGeometry(rad * 0.26, 8, 6), matWhitePillow, bx - 0.02, ph + rad * 1.15, bz + 0.03);
+          }
+        }
+        customGroup.add(pg);
+        return;
+      }
 
       const plinth = new THREE.Mesh(new THREE.BoxGeometry(rw + 0.14, 0.22, rd + 0.14), matWallWhite);
       plinth.position.set(cx, -0.135, cz);
@@ -3095,6 +3133,55 @@ function build3DFromCustomState() {
       fMesh.position.set(cx, yOff, cz);
       fMesh.receiveShadow = true;
       customGroup.add(fMesh);
+
+      // Automatic architectural parapet wall + glass/metal railing on open exterior edges of balconies!
+      if (r.floor === 'balcony') {
+        const hasOtherRoomAt = (px, py) => aiRooms.some(o => o !== r && o.floor !== 'planter' && px >= o.box[1] - 0.015 && px <= o.box[3] + 0.015 && py >= o.box[0] - 0.015 && py <= o.box[2] + 0.015);
+        const edgeHasWall = (ex1, ey1, ex2, ey2) => {
+          if (!wallMask) return false;
+          let hits = 0; const steps = 16;
+          for (let s = 1; s < steps; s++) {
+            const t = s / steps;
+            const gx = Math.max(0, Math.min(customGW - 1, Math.round((ex1 + (ex2 - ex1) * t) * customGW)));
+            const gy = Math.max(0, Math.min(customGH - 1, Math.round((ey1 + (ey2 - ey1) * t) * customGH)));
+            let found = false;
+            for (let dy = -3; dy <= 3 && !found; dy++) {
+              const yy = gy + dy; if (yy < 0 || yy >= customGH) continue;
+              for (let dx = -3; dx <= 3; dx++) {
+                const xx = gx + dx; if (xx < 0 || xx >= customGW) continue;
+                if (wallMask[yy * customGW + xx]) { found = true; break; }
+              }
+            }
+            if (found) hits++;
+          }
+          return (hits / (steps - 1)) > 0.35;
+        };
+
+        const addBalconyParapet = (x1, z1, x2, z2) => {
+          const dx = x2 - x1, dz = z2 - z1;
+          const len = Math.hypot(dx, dz);
+          if (len < 0.25) return;
+          const bg = new THREE.Group();
+          bg.position.set((x1 + x2) / 2, 0, (z1 + z2) / 2);
+          bg.rotation.y = -Math.atan2(dz, dx);
+          // Lower solid white parapet (0.58m) + upper glass balustrade & metallic handrail (to 1.05m)
+          addCustomPart(bg, new THREE.BoxGeometry(len, 0.58, 0.11), matWallWhite, 0, 0.29, 0);
+          addCustomPart(bg, new THREE.BoxGeometry(len, 0.035, 0.13), matRailing, 0, 0.59, 0);
+          addCustomPart(bg, new THREE.BoxGeometry(len - 0.04, 0.44, 0.025), matGlass, 0, 0.82, 0, false);
+          addCustomPart(bg, new THREE.BoxGeometry(len, 0.04, 0.06), matRailing, 0, 1.05, 0);
+          addCustomPart(bg, new THREE.BoxGeometry(0.04, 0.48, 0.05), matRailing, -len / 2 + 0.02, 0.82, 0);
+          addCustomPart(bg, new THREE.BoxGeometry(0.04, 0.48, 0.05), matRailing, len / 2 - 0.02, 0.82, 0);
+          customGroup.add(bg);
+        };
+
+        const wxL = -worldW / 2 + xmin * worldW, wxR = -worldW / 2 + xmax * worldW;
+        const wzT = -worldD / 2 + ymin * worldD, wzB = -worldD / 2 + ymax * worldD;
+        const xm = (xmin + xmax) / 2, ym = (ymin + ymax) / 2;
+        if (!hasOtherRoomAt(xmin - 0.025, ym) && !edgeHasWall(xmin, ymin, xmin, ymax)) addBalconyParapet(wxL, wzT, wxL, wzB);
+        if (!hasOtherRoomAt(xmax + 0.025, ym) && !edgeHasWall(xmax, ymin, xmax, ymax)) addBalconyParapet(wxR, wzT, wxR, wzB);
+        if (!hasOtherRoomAt(xm, ymin - 0.025) && !edgeHasWall(xmin, ymin, xmax, ymin)) addBalconyParapet(wxL, wzT, wxR, wzT);
+        if (!hasOtherRoomAt(xm, ymax + 0.025) && !edgeHasWall(xmin, ymax, xmax, ymax)) addBalconyParapet(wxL, wzB, wxR, wzB);
+      }
     });
   } else {
     let slabW = worldW, slabD = worldD, slabCX = 0, slabCZ = 0;
