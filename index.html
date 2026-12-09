@@ -2130,18 +2130,14 @@ USE THESE GRID LINES TO MEASURE EXACT COORDINATES!
 
 STRICT ACCURACY RULES:
 1. "plan_bounds": Return [ymin, xmin, ymax, xmax] (in 0..1000) tightly enclosing ONLY the actual apartment floor plan footprint (exclude page margins, title blocks, logos, arrows, and legends).
-2. "rooms": Cover the ENTIRE interior, balcony, and exterior planter-box floor area of the apartment (including every doorway threshold and kitchen passage) using tight rectangular room zones [ymin, xmin, ymax, xmax] touching edge-to-edge along wall centerlines so there are ZERO gaps in the floor!
-   - "floor": Judge from the ACTUAL floor pattern drawn in the image! Use "wood" wherever wood planks are drawn (INCLUDING open kitchens if wood planks continue into the kitchen!), use "tile" ONLY where square ceramic bathroom/wet-room tiles are drawn, use "balcony" for ALL exterior balconies (前陽台/後陽台 — tiled spaces along the left/right outer sides), and use "planter" for ANY narrow white rectangular exterior ledge/planter box (花台/雨遮) protruding outside a bedroom window!
+2. "rooms": Cover the ENTIRE interior and balcony floor area of the apartment (including every doorway threshold and kitchen passage) using tight rectangular room zones [ymin, xmin, ymax, xmax] touching edge-to-edge along wall centerlines so there are ZERO gaps in the floor! NEVER place a room outside the apartment's exterior walls in empty white page margin.
+   - "floor": Judge from the ACTUAL floor pattern drawn in the image! Use "wood" wherever wood planks are drawn (INCLUDING open kitchens if wood planks continue into the kitchen!), use "tile" ONLY where square ceramic bathroom/wet-room tiles are drawn, use "balcony" for exterior balconies (前陽台/後陽台 — tiled exterior spaces along the left/right sides), and use "planter" for narrow white exterior window planter ledges (花台) protruding right outside bedroom windows.
    - "name": short Traditional Chinese room name (e.g. 客廳, 餐廳, 廚房, 主臥, 次臥, 衛浴, 玄關, 前陽台, 後陽台, 花台).
 3. ${wallMode === 'black_exact'
   ? `"walls": Return an empty array [] (structural black walls are extracted directly at pixel precision from the image).`
   : `"walls": Trace ONLY real, visible solid black/dark architectural walls & columns inside plan_bounds as (x1,y1)->(x2,y2). NEVER invent walls where no wall exists.`}
 4. ${withFurn
-  ? `"openings": Detect ALL architectural openings & balcony parapets as line segments (x1, y1)->(x2, y2):
-   - "window": exterior bedroom/room windows along outer walls.
-   - "sliding_door": floor-to-ceiling glass sliding doors between interior rooms (living room/kitchen) and balconies.
-   - "parapet": outer balcony parapet / railing walls (陽台女兒牆, drawn as hollow white double-line strips along the OUTERMOST exterior edge of left/right balconies). NEVER label a balcony's outer parapet edge as "window"!
-   Do NOT trace interior hinged door leaves.
+  ? `"openings": Detect ALL clearly drawn exterior windows ("window") and floor-to-ceiling balcony glass sliding doors ("sliding_door") as line segments (x1, y1)->(x2, y2) along wall gaps. Do NOT trace interior hinged door leaves or empty page margins.
 5. "furniture": Detect ALL clearly drawn furniture & fixtures inside plan_bounds — INCLUDING small low cabinets, sideboards next to TV consoles, entryway shoe cabinets, and bedside nightstands (use type="cabinet") — with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, concise Traditional Chinese "label", and EXACT "facing" ("N"=up/top, "S"=down/bottom, "E"=right, "W"=left):
    - IMPORTANT FOR TV WALLS: If a long TV wall cabinet is visibly split into two segments (e.g. a display/side cabinet with flowers on one side and a TV console with a TV screen on the other), output them as TWO SEPARATE items: the side section as type="cabinet" and ONLY the section holding the TV as type="tv_console"!
    - For "bed": "facing" MUST point from HEADBOARD/PILLOWS toward FOOT of bed (e.g. if pillows are at the TOP wall, facing="S"; if pillows are at the LEFT wall, facing="E").
@@ -2189,7 +2185,7 @@ STRICT ACCURACY RULES:
               y1: { type: 'INTEGER' },
               x2: { type: 'INTEGER' },
               y2: { type: 'INTEGER' },
-              kind: { type: 'STRING', enum: ['window', 'sliding_door', 'parapet', 'door'] }
+              kind: { type: 'STRING', enum: ['window', 'sliding_door', 'door'] }
             },
             required: ['x1', 'y1', 'x2', 'y2', 'kind']
           }
@@ -2274,7 +2270,34 @@ STRICT ACCURACY RULES:
         box: [Math.min(ymin, ymax), Math.min(xmin, xmax), Math.max(ymin, ymax), Math.max(xmin, xmax)],
         floor: r.floor || 'wood'
       };
-    }).filter(r => (r.box[2] - r.box[0]) > 0.03 && (r.box[3] - r.box[1]) > 0.03);
+    }).filter(r => (r.box[2] - r.box[0]) > 0.025 && (r.box[3] - r.box[1]) > 0.025);
+
+    // Reject bogus non-planter rooms hallucinated over empty pure-white page margin outside the apartment
+    if (uploadedImg && aiRooms.length > 0) {
+      const sc = document.createElement('canvas');
+      const sw = 200, sh = Math.max(40, Math.round(200 * (uploadedImg.naturalHeight || uploadedImg.height) / Math.max(1, uploadedImg.naturalWidth || uploadedImg.width)));
+      sc.width = sw; sc.height = sh;
+      const sctx = sc.getContext('2d', { willReadFrequently: true });
+      sctx.fillStyle = '#ffffff'; sctx.fillRect(0, 0, sw, sh);
+      sctx.drawImage(uploadedImg, 0, 0, sw, sh);
+      const sd = sctx.getImageData(0, 0, sw, sh).data;
+      aiRooms = aiRooms.filter(r => {
+        if (r.floor === 'planter') return true;
+        const x0 = Math.max(0, Math.min(sw - 1, Math.round((r.box[1] + (r.box[3] - r.box[1]) * 0.12) * sw)));
+        const x1 = Math.max(x0 + 1, Math.min(sw, Math.round((r.box[3] - (r.box[3] - r.box[1]) * 0.12) * sw)));
+        const y0 = Math.max(0, Math.min(sh - 1, Math.round((r.box[0] + (r.box[2] - r.box[0]) * 0.12) * sh)));
+        const y1 = Math.max(y0 + 1, Math.min(sh, Math.round((r.box[2] - (r.box[2] - r.box[0]) * 0.12) * sh)));
+        let total = 0, pureWhite = 0;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const i = (y * sw + x) * 4;
+            if (sd[i] > 246 && sd[i + 1] > 246 && sd[i + 2] > 246) pureWhite++;
+            total++;
+          }
+        }
+        return total === 0 || (pureWhite / total) < 0.94;
+      });
+    }
 
     aiFurniture = withFurn ? (parsed.furniture || []).filter(f => Array.isArray(f.box) && f.box.length === 4).map(f => {
       const ymin = Math.max(0, Math.min(1, Number(f.box[0]) / 1000));
@@ -2442,6 +2465,80 @@ STRICT ACCURACY RULES:
         }
         return { x1, y1, x2, y2, kind };
       });
+
+      // Drop floating openings far from any recognized room boundary
+      if (aiRooms.length > 0) {
+        const nearAnyRoom = (px, py) => aiRooms.some(r =>
+          px >= r.box[1] - 0.045 && px <= r.box[3] + 0.045 &&
+          py >= r.box[0] - 0.045 && py <= r.box[2] + 0.045
+        );
+        aiOpenings = aiOpenings.filter(o => nearAnyRoom((o.x1 + o.x2) / 2, (o.y1 + o.y2) / 2));
+      }
+
+      // Deterministic balcony parapet handling (NEVER touches bedroom/interior windows!):
+      // 1. If a 'window' lies strictly on the OUTER exterior edge of a balcony (adjacent ONLY to a balcony, not to any wood/tile interior room), convert it to 'parapet'.
+      // 2. For any open exterior edge of a balcony room without a wall or opening, add a visible 'parapet' segment so it shows cleanly in both 2D and 3D!
+      if (aiRooms.length > 0) {
+        const roomAt = (px, py) => aiRooms.find(r => r.floor !== 'planter' && px >= r.box[1] - 0.015 && px <= r.box[3] + 0.015 && py >= r.box[0] - 0.015 && py <= r.box[2] + 0.015);
+        aiOpenings = aiOpenings.map(o => {
+          if (o.kind !== 'window') return o;
+          const isVert = Math.abs(o.x1 - o.x2) < Math.abs(o.y1 - o.y2);
+          const mx = (o.x1 + o.x2) / 2, my = (o.y1 + o.y2) / 2;
+          const rA = isVert ? roomAt(mx - 0.032, my) : roomAt(mx, my - 0.032);
+          const rB = isVert ? roomAt(mx + 0.032, my) : roomAt(mx, my + 0.032);
+          const isOuterBalconyOnly = (rA && rA.floor === 'balcony' && !rB) || (rB && rB.floor === 'balcony' && !rA);
+          return isOuterBalconyOnly ? { ...o, kind: 'parapet' } : o;
+        });
+
+        const edgeHasMaskWall = (ex1, ey1, ex2, ey2) => {
+          if (!wallMask) return false;
+          let hits = 0; const steps = 14;
+          for (let s = 1; s < steps; s++) {
+            const t = s / steps;
+            const gx = Math.max(0, Math.min(customGW - 1, Math.round((ex1 + (ex2 - ex1) * t) * customGW)));
+            const gy = Math.max(0, Math.min(customGH - 1, Math.round((ey1 + (ey2 - ey1) * t) * customGH)));
+            let found = false;
+            for (let dy = -3; dy <= 3 && !found; dy++) {
+              const yy = gy + dy; if (yy < 0 || yy >= customGH) continue;
+              for (let dx = -3; dx <= 3; dx++) {
+                const xx = gx + dx; if (xx < 0 || xx >= customGW) continue;
+                if (wallMask[yy * customGW + xx]) { found = true; break; }
+              }
+            }
+            if (found) hits++;
+          }
+          return (hits / (steps - 1)) > 0.35;
+        };
+        const edgeHasExistingOpening = (ex1, ey1, ex2, ey2) => {
+          const isVert = Math.abs(ex1 - ex2) < 0.01;
+          return aiOpenings.some(o => {
+            const oVert = Math.abs(o.x1 - o.x2) < Math.abs(o.y1 - o.y2);
+            if (isVert !== oVert) return false;
+            if (isVert) {
+              if (Math.abs((o.x1 + o.x2) / 2 - ex1) > 0.045) return false;
+              return Math.min(ey2, Math.max(o.y1, o.y2)) - Math.max(ey1, Math.min(o.y1, o.y2)) > 0.03;
+            } else {
+              if (Math.abs((o.y1 + o.y2) / 2 - ey1) > 0.045) return false;
+              return Math.min(ex2, Math.max(o.x1, o.x2)) - Math.max(ex1, Math.min(o.x1, o.x2)) > 0.03;
+            }
+          });
+        };
+
+        aiRooms.filter(r => r.floor === 'balcony').forEach(r => {
+          const [ymin, xmin, ymax, xmax] = r.box;
+          const xm = (xmin + xmax) / 2, ym = (ymin + ymax) / 2;
+          const tryAddParapet = (ex1, ey1, ex2, ey2, ox, oy) => {
+            if (roomAt(ox, oy)) return;
+            if (edgeHasMaskWall(ex1, ey1, ex2, ey2)) return;
+            if (edgeHasExistingOpening(ex1, ey1, ex2, ey2)) return;
+            aiOpenings.push({ x1: ex1, y1: ey1, x2: ex2, y2: ey2, kind: 'parapet' });
+          };
+          tryAddParapet(xmin, ymin, xmin, ymax, xmin - 0.03, ym);
+          tryAddParapet(xmax, ymin, xmax, ymax, xmax + 0.03, ym);
+          tryAddParapet(xmin, ymin, xmax, ymin, xm, ymin - 0.03);
+          tryAddParapet(xmin, ymax, xmax, ymax, xm, ymax + 0.03);
+        });
+      }
 
       wallSummary = '精準黑塊牆面（100% 貼合原圖）';
     } else {
