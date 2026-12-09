@@ -293,11 +293,11 @@
           <div class="ed-sec-title">1. 手動精修工具</div>
           <div class="ed-tool-grid">
             <button class="ed-tool-btn active" data-tool="line">📏 畫直線牆</button>
+            <button class="ed-tool-btn" data-tool="parapet">🧱 陽台女兒牆</button>
             <button class="ed-tool-btn" data-tool="window">🪟 畫窗戶</button>
             <button class="ed-tool-btn" data-tool="sliding">🚪 陽台玻璃門</button>
             <button class="ed-tool-btn" data-tool="boxErase">🧹 框選清除</button>
             <button class="ed-tool-btn" data-tool="erase">🧽 橡皮擦</button>
-            <button class="ed-tool-btn" data-tool="brush">🖌️ 筆刷補牆</button>
           </div>
           <div class="ed-row">
             <span>牆厚 / 筆刷</span>
@@ -2131,13 +2131,17 @@ USE THESE GRID LINES TO MEASURE EXACT COORDINATES!
 STRICT ACCURACY RULES:
 1. "plan_bounds": Return [ymin, xmin, ymax, xmax] (in 0..1000) tightly enclosing ONLY the actual apartment floor plan footprint (exclude page margins, title blocks, logos, arrows, and legends).
 2. "rooms": Cover the ENTIRE interior, balcony, and exterior planter-box floor area of the apartment (including every doorway threshold and kitchen passage) using tight rectangular room zones [ymin, xmin, ymax, xmax] touching edge-to-edge along wall centerlines so there are ZERO gaps in the floor!
-   - "floor": Judge from the ACTUAL floor pattern drawn in the image! Use "wood" wherever wood planks are drawn (INCLUDING open kitchens if wood planks continue into the kitchen!), use "tile" ONLY where square ceramic bathroom/wet-room tiles are drawn, use "balcony" for exterior balconies (前陽台/後陽台), and use "planter" for narrow exterior flower/planter ledges (花台) outside bedroom windows!
+   - "floor": Judge from the ACTUAL floor pattern drawn in the image! Use "wood" wherever wood planks are drawn (INCLUDING open kitchens if wood planks continue into the kitchen!), use "tile" ONLY where square ceramic bathroom/wet-room tiles are drawn, use "balcony" for ALL exterior balconies (前陽台/後陽台 — tiled spaces along the left/right outer sides), and use "planter" for ANY narrow white rectangular exterior ledge/planter box (花台/雨遮) protruding outside a bedroom window!
    - "name": short Traditional Chinese room name (e.g. 客廳, 餐廳, 廚房, 主臥, 次臥, 衛浴, 玄關, 前陽台, 後陽台, 花台).
 3. ${wallMode === 'black_exact'
   ? `"walls": Return an empty array [] (structural black walls are extracted directly at pixel precision from the image).`
   : `"walls": Trace ONLY real, visible solid black/dark architectural walls & columns inside plan_bounds as (x1,y1)->(x2,y2). NEVER invent walls where no wall exists.`}
 4. ${withFurn
-  ? `"openings": Detect ALL clearly visible exterior bedroom/room windows ("window") AND floor-to-ceiling glass sliding balcony doors ("sliding_door") between living room/kitchen and balconies as line segments (x1, y1)->(x2, y2). Look carefully along the left, right, top, and bottom outer edges and balcony dividers! Do NOT trace interior hinged door leaves.
+  ? `"openings": Detect ALL architectural openings & balcony parapets as line segments (x1, y1)->(x2, y2):
+   - "window": exterior bedroom/room windows along outer walls.
+   - "sliding_door": floor-to-ceiling glass sliding doors between interior rooms (living room/kitchen) and balconies.
+   - "parapet": outer balcony parapet / railing walls (陽台女兒牆, drawn as hollow white double-line strips along the OUTERMOST exterior edge of left/right balconies). NEVER label a balcony's outer parapet edge as "window"!
+   Do NOT trace interior hinged door leaves.
 5. "furniture": Detect ALL clearly drawn furniture & fixtures inside plan_bounds — INCLUDING small low cabinets, sideboards next to TV consoles, entryway shoe cabinets, and bedside nightstands (use type="cabinet") — with tight bounding boxes [ymin, xmin, ymax, xmax] read from the grid, concise Traditional Chinese "label", and EXACT "facing" ("N"=up/top, "S"=down/bottom, "E"=right, "W"=left):
    - IMPORTANT FOR TV WALLS: If a long TV wall cabinet is visibly split into two segments (e.g. a display/side cabinet with flowers on one side and a TV console with a TV screen on the other), output them as TWO SEPARATE items: the side section as type="cabinet" and ONLY the section holding the TV as type="tv_console"!
    - For "bed": "facing" MUST point from HEADBOARD/PILLOWS toward FOOT of bed (e.g. if pillows are at the TOP wall, facing="S"; if pillows are at the LEFT wall, facing="E").
@@ -2185,7 +2189,7 @@ STRICT ACCURACY RULES:
               y1: { type: 'INTEGER' },
               x2: { type: 'INTEGER' },
               y2: { type: 'INTEGER' },
-              kind: { type: 'STRING', enum: ['window', 'sliding_door', 'door'] }
+              kind: { type: 'STRING', enum: ['window', 'sliding_door', 'parapet', 'door'] }
             },
             required: ['x1', 'y1', 'x2', 'y2', 'kind']
           }
@@ -2290,7 +2294,7 @@ STRICT ACCURACY RULES:
       y1: Math.max(0, Math.min(1, Number(o.y1) / 1000)),
       x2: Math.max(0, Math.min(1, Number(o.x2) / 1000)),
       y2: Math.max(0, Math.min(1, Number(o.y2) / 1000)),
-      kind: o.kind === 'sliding_door' ? 'sliding_door' : o.kind === 'door' ? 'door' : 'window'
+      kind: o.kind === 'parapet' ? 'parapet' : o.kind === 'sliding_door' ? 'sliding_door' : o.kind === 'door' ? 'door' : 'window'
     })).filter(o => {
       const segLen = Math.hypot(o.x2 - o.x1, o.y2 - o.y1);
       if (segLen < 0.016 || segLen > 0.42) return false;
@@ -2684,7 +2688,15 @@ function buildAIOpening3D(opening, worldW, worldD, wallH) {
   g.position.set((wx1 + wx2) / 2, 0, (wz1 + wz2) / 2);
   g.rotation.y = -Math.atan2(dz, dx);
 
-  if (opening.kind === 'sliding_door') {
+  if (opening.kind === 'parapet') {
+    // Architectural balcony parapet wall (0.76m white masonry wall + coping + 0.32m glass/metal railing)
+    addCustomPart(g, new THREE.BoxGeometry(len, 0.76, 0.14), matWallWhite, 0, 0.38, 0);
+    addCustomPart(g, new THREE.BoxGeometry(len + 0.02, 0.04, 0.16), matRailing, 0, 0.77, 0);
+    addCustomPart(g, new THREE.BoxGeometry(len - 0.04, 0.28, 0.025), matGlass, 0, 0.93, 0, false);
+    addCustomPart(g, new THREE.BoxGeometry(len, 0.035, 0.06), matRailing, 0, 1.08, 0);
+    addCustomPart(g, new THREE.BoxGeometry(0.04, 0.32, 0.05), matRailing, -len / 2 + 0.02, 0.93, 0);
+    addCustomPart(g, new THREE.BoxGeometry(0.04, 0.32, 0.05), matRailing, len / 2 - 0.02, 0.93, 0);
+  } else if (opening.kind === 'sliding_door') {
     // Full-height floor-to-ceiling balcony glass sliding door with center mullion
     const doorTop = Math.min(wallH - 0.06, wallH * 0.94);
     addCustomPart(g, new THREE.BoxGeometry(len, 0.04, 0.14), matDarkMetal, 0, 0.02, 0);
@@ -3174,13 +3186,33 @@ function build3DFromCustomState() {
           customGroup.add(bg);
         };
 
+        const edgeHasOpening = (ex1, ey1, ex2, ey2) => {
+          const isVert = Math.abs(ex1 - ex2) < 0.01;
+          return aiOpenings.some(o => {
+            if (o.kind !== 'parapet' && o.kind !== 'window' && o.kind !== 'sliding_door') return false;
+            const oVert = Math.abs(o.x1 - o.x2) < Math.abs(o.y1 - o.y2);
+            if (isVert !== oVert) return false;
+            if (isVert) {
+              const ox = (o.x1 + o.x2) / 2;
+              if (Math.abs(ox - ex1) > 0.04) return false;
+              const oyMin = Math.min(o.y1, o.y2), oyMax = Math.max(o.y1, o.y2);
+              return Math.min(ey2, oyMax) - Math.max(ey1, oyMin) > 0.03;
+            } else {
+              const oy = (o.y1 + o.y2) / 2;
+              if (Math.abs(oy - ey1) > 0.04) return false;
+              const oxMin = Math.min(o.x1, o.x2), oxMax = Math.max(o.x1, o.x2);
+              return Math.min(ex2, oxMax) - Math.max(ex1, oxMin) > 0.03;
+            }
+          });
+        };
+
         const wxL = -worldW / 2 + xmin * worldW, wxR = -worldW / 2 + xmax * worldW;
         const wzT = -worldD / 2 + ymin * worldD, wzB = -worldD / 2 + ymax * worldD;
         const xm = (xmin + xmax) / 2, ym = (ymin + ymax) / 2;
-        if (!hasOtherRoomAt(xmin - 0.025, ym) && !edgeHasWall(xmin, ymin, xmin, ymax)) addBalconyParapet(wxL, wzT, wxL, wzB);
-        if (!hasOtherRoomAt(xmax + 0.025, ym) && !edgeHasWall(xmax, ymin, xmax, ymax)) addBalconyParapet(wxR, wzT, wxR, wzB);
-        if (!hasOtherRoomAt(xm, ymin - 0.025) && !edgeHasWall(xmin, ymin, xmax, ymin)) addBalconyParapet(wxL, wzT, wxR, wzT);
-        if (!hasOtherRoomAt(xm, ymax + 0.025) && !edgeHasWall(xmin, ymax, xmax, ymax)) addBalconyParapet(wxL, wzB, wxR, wzB);
+        if (!hasOtherRoomAt(xmin - 0.025, ym) && !edgeHasWall(xmin, ymin, xmin, ymax) && !edgeHasOpening(xmin, ymin, xmin, ymax)) addBalconyParapet(wxL, wzT, wxL, wzB);
+        if (!hasOtherRoomAt(xmax + 0.025, ym) && !edgeHasWall(xmax, ymin, xmax, ymax) && !edgeHasOpening(xmax, ymin, xmax, ymax)) addBalconyParapet(wxR, wzT, wxR, wzB);
+        if (!hasOtherRoomAt(xm, ymin - 0.025) && !edgeHasWall(xmin, ymin, xmax, ymin) && !edgeHasOpening(xmin, ymin, xmax, ymin)) addBalconyParapet(wxL, wzT, wxR, wzT);
+        if (!hasOtherRoomAt(xm, ymax + 0.025) && !edgeHasWall(xmin, ymax, xmax, ymax) && !edgeHasOpening(xmin, ymax, xmax, ymax)) addBalconyParapet(wxL, wzB, wxR, wzB);
       }
     });
   } else {
@@ -3409,13 +3441,34 @@ function renderEditorCanvas() {
     edCtx.restore();
   });
 
-  // 4. AI windows & sliding glass doors in sky/cyan blue; hinged doors in amber
+  // 3.5. AI planter boxes (花台) in lush green
+  aiRooms.filter(r => r.floor === 'planter').forEach(r => {
+    const [ymin, xmin, ymax, xmax] = r.box;
+    const bx = xmin * W, by = ymin * H, bw = (xmax - xmin) * W, bh = (ymax - ymin) * H;
+    edCtx.save();
+    edCtx.fillStyle = 'rgba(34, 197, 94, 0.22)';
+    edCtx.strokeStyle = 'rgba(22, 163, 74, 0.90)';
+    edCtx.lineWidth = 2;
+    edCtx.setLineDash([5, 3]);
+    edCtx.fillRect(bx, by, bw, bh);
+    edCtx.strokeRect(bx, by, bw, bh);
+    edCtx.setLineDash([]);
+    edCtx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif';
+    edCtx.fillStyle = 'rgba(21, 128, 61, 0.92)';
+    edCtx.fillRect(bx, Math.max(0, by - 16), 34, 16);
+    edCtx.fillStyle = '#fff';
+    edCtx.fillText(r.name || '花台', bx + 4, Math.max(12, by - 4));
+    edCtx.restore();
+  });
+
+  // 4. AI windows, sliding glass doors & balcony parapets
   aiOpenings.forEach(o => {
     edCtx.save();
-    edCtx.strokeStyle = o.kind === 'window' ? 'rgba(14, 165, 233, 0.95)'
+    edCtx.strokeStyle = o.kind === 'parapet' ? 'rgba(13, 148, 136, 0.95)'
+      : o.kind === 'window' ? 'rgba(14, 165, 233, 0.95)'
       : o.kind === 'sliding_door' ? 'rgba(6, 182, 212, 0.95)'
       : 'rgba(217, 119, 6, 0.95)';
-    edCtx.lineWidth = 6;
+    edCtx.lineWidth = o.kind === 'parapet' ? 7 : 6;
     edCtx.lineCap = 'butt';
     edCtx.beginPath();
     edCtx.moveTo(o.x1 * W, o.y1 * H);
@@ -3426,11 +3479,14 @@ function renderEditorCanvas() {
 
   // 5. Active drag preview
   if (edDragState) {
-    if (editorTool === 'line' || editorTool === 'window' || editorTool === 'sliding') {
+    if (editorTool === 'line' || editorTool === 'parapet' || editorTool === 'window' || editorTool === 'sliding') {
       const end = getSnapEnd(edDragState.startX, edDragState.startY, edDragState.curX, edDragState.curY, edDragState.shiftKey);
-      const pxW = editorTool === 'line' ? Math.max(3, (Number(edSize.value) / 420) * W) : 6;
+      const pxW = editorTool === 'line' ? Math.max(3, (Number(edSize.value) / 420) * W) : 7;
       edCtx.save();
-      edCtx.strokeStyle = editorTool === 'line' ? 'rgba(16, 185, 129, 0.95)' : editorTool === 'sliding' ? 'rgba(2, 132, 199, 0.95)' : 'rgba(14, 165, 233, 0.95)';
+      edCtx.strokeStyle = editorTool === 'line' ? 'rgba(16, 185, 129, 0.95)'
+        : editorTool === 'parapet' ? 'rgba(13, 148, 136, 0.95)'
+        : editorTool === 'sliding' ? 'rgba(2, 132, 199, 0.95)'
+        : 'rgba(14, 165, 233, 0.95)';
       edCtx.lineWidth = pxW;
       edCtx.lineCap = 'butt';
       edCtx.setLineDash([8, 5]);
@@ -3505,7 +3561,7 @@ editorCanvas.addEventListener('pointermove', (e) => {
 editorCanvas.addEventListener('pointerup', (e) => {
   if (!edDragState) return;
   const pt = getNormCoords(e);
-  if (editorTool === 'line' || editorTool === 'window' || editorTool === 'sliding') {
+  if (editorTool === 'line' || editorTool === 'parapet' || editorTool === 'window' || editorTool === 'sliding') {
     const end = getSnapEnd(edDragState.startX, edDragState.startY, pt.x, pt.y, e.shiftKey);
     if (Math.hypot(end.x - edDragState.startX, end.y - edDragState.startY) > 0.008) {
       if (editorTool === 'line') {
@@ -3518,7 +3574,7 @@ editorCanvas.addEventListener('pointerup', (e) => {
         aiOpenings.push({
           x1: edDragState.startX, y1: edDragState.startY,
           x2: end.x, y2: end.y,
-          kind: editorTool === 'sliding' ? 'sliding_door' : 'window'
+          kind: editorTool === 'parapet' ? 'parapet' : editorTool === 'sliding' ? 'sliding_door' : 'window'
         });
       }
     } else {
